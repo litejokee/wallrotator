@@ -1,0 +1,577 @@
+// Copyright (c) 2026 litejokee · https://github.com/litejokee
+// 原创作品；转载或二次分发请保留本署名与 App「设置 → 关于」页的开发者信息。
+
+package com.litejokee.wallrotator.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.litejokee.wallrotator.data.FolderScanner
+import com.litejokee.wallrotator.data.ImageItem
+import com.litejokee.wallrotator.data.Prefs
+import com.litejokee.wallrotator.data.Rotation
+import com.litejokee.wallrotator.data.ThemeExtractor
+import com.litejokee.wallrotator.util.Foreground
+import com.litejokee.wallrotator.wallpaper.WallpaperSetter
+import com.litejokee.wallrotator.work.WorkScheduler
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import com.litejokee.wallrotator.work.ScreenMonitorService
+
+data class UiState(
+    val folderUri: String? = null,
+    val enabled: Boolean = false,
+    val intervalSeconds: Int = Prefs.DEFAULT_INTERVAL_SECONDS,
+    val unlockTrigger: Boolean = false,
+    val screenOnTrigger: Boolean = false,
+    val unlockDelayMs: Long = Prefs.DEFAULT_UNLOCK_DELAY_MS,
+    val changeHome: Boolean = true,
+    val changeLock: Boolean = true,
+    val bgOpacity: Int = 60,
+    val useWallpaperBg: Boolean = true,
+    val imageCount: Int = 0,
+    val orderMode: String = Prefs.DEFAULT_ORDER_MODE,
+    /** 当前正作为壁纸的那张图，界面背景用它 */
+    val currentImageUri: String? = null,
+    /** 系统是否已给电池优化豁免（国产 ROM 不豁免会冻结后台） */
+    val batteryExempt: Boolean = false,
+    /** 是否已授予「使用情况访问」。没有它，「别的前台时暂停」不生效 */
+    val usageAccess: Boolean = false,
+    /** 定时轮换时，前台不是桌面/本应用就先不换 */
+    val foregroundOnly: Boolean = false,
+    // ---- 轮换进度 ----
+    val watchedCount: Int = 0,
+    val favoriteCount: Int = 0,
+    val unwatchedCount: Int = 0,
+    // ---- 主题色 ----
+    val themeMode: String = Prefs.DEFAULT_THEME_MODE,
+    val accentColor: Int = Prefs.DEFAULT_ACCENT
+) {
+    val isRandom: Boolean get() = orderMode == Prefs.ORDER_RANDOM
+    val followsWallpaper: Boolean get() = themeMode == Prefs.THEME_WALLPAPER
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = Prefs(app)
+    private val scanner = FolderScanner(app.contentResolver)
+    private val setter = WallpaperSetter(app)
+
+    private val _images = MutableStateFlow<List<ImageItem>>(emptyList())
+    val images: StateFlow<List<ImageItem>> = _images.asStateFlow()
+
+    private val _scanning = MutableStateFlow(false)
+    val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _imageCount = MutableStateFlow(0)
+    private val _batteryExempt = MutableStateFlow(false)
+
+    /** 是否已授予「使用情况访问」—— 前台暂停功能的前提 */
+    private val _usageAccess = MutableStateFlow(false)
+
+    /**
+     * 网格展示顺序：收藏 → 未轮到 → 已轮到。
+     *
+     * 注意这里**不是**轮换用的顺序。轮换按基准顺序从「未轮到」池子里取，
+     * 所以换一次壁纸这个列表就重排一次（用过的那张沉到底），
+     * 但选图逻辑完全不依赖它 —— 依赖它的话，索引每次都在动，根本没法定位。
+     */
+    val orderedImages: StateFlow<List<ImageItem>> = combine(
+        _images, prefs.watchedUris, prefs.favoriteUris
+    ) { items, watched, favorites ->
+        if (items.isEmpty()) {
+            emptyList()
+        } else {
+            val fav = ArrayList<ImageItem>()
+            val fresh = ArrayList<ImageItem>()
+            val done = ArrayList<ImageItem>()
+            for (item in items) {
+                when {
+                    item.uriString in favorites -> fav.add(item)
+                    item.uriString in watched -> done.add(item)
+                    else -> fresh.add(item)
+                }
+            }
+            ArrayList<ImageItem>(items.size).apply {
+                addAll(fav)
+                addAll(fresh)
+                addAll(done)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 每成功换一次壁纸 +1，UI 用它触发触感反馈 */
+    private val _switchPulse = MutableStateFlow(0)
+    val switchPulse: StateFlow<Int> = _switchPulse.asStateFlow()
+
+    /**
+     * 网格逐个格子都要判断「是不是收藏、是不是已轮过」，
+     * 所以在这里固化成 Set 暴露出去，而不是每个 cell 去读一遍 DataStore。
+     */
+    val watchedUris: StateFlow<Set<String>> = prefs.watchedUris
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+    val favoriteUris: StateFlow<Set<String>> = prefs.favoriteUris
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    /** 跟随壁纸取色失败时的提示（非 null 就弹框） */
+    private val _themeFailMessage = MutableStateFlow<String?>(null)
+    val themeFailMessage: StateFlow<String?> = _themeFailMessage.asStateFlow()
+
+    /**
+     * 组合配置流。
+     *
+     * 必须 combine 上 _imageCount / _images —— 之前只 map prefs.flow，
+     * 而 imageCount 读的是快照，扫描完数量变了也不会重新发射。
+     */
+    val uiState: StateFlow<UiState> = combine(
+        prefs.flow, _imageCount, _batteryExempt, _images, _usageAccess
+    ) { p, count, exempt, images, usage ->
+        val watched = p[Prefs.WATCHED_URIS] ?: emptySet()
+        val favorites = p[Prefs.FAVORITE_URIS] ?: emptySet()
+        var watchedInFolder = 0
+        var favoriteInFolder = 0
+        for (item in images) {
+            if (item.uriString in watched) watchedInFolder++
+            if (item.uriString in favorites) favoriteInFolder++
+        }
+        val themeMode = p[Prefs.THEME_MODE] ?: Prefs.DEFAULT_THEME_MODE
+        val accent = if (themeMode == Prefs.THEME_WALLPAPER) {
+            p[Prefs.THEME_AUTO_COLOR] ?: Prefs.DEFAULT_ACCENT
+        } else {
+            p[Prefs.THEME_MANUAL_COLOR] ?: Prefs.DEFAULT_ACCENT
+        }
+        UiState(
+            folderUri = p[Prefs.FOLDER_URI],
+            enabled = p[Prefs.ENABLED] ?: false,
+            intervalSeconds = p[Prefs.INTERVAL_SECONDS] ?: Prefs.DEFAULT_INTERVAL_SECONDS,
+            unlockTrigger = p[Prefs.UNLOCK_TRIGGER] ?: false,
+            screenOnTrigger = p[Prefs.SCREEN_ON_TRIGGER] ?: false,
+            unlockDelayMs = p[Prefs.UNLOCK_DELAY_MS] ?: Prefs.DEFAULT_UNLOCK_DELAY_MS,
+            changeHome = p[Prefs.CHANGE_HOME] ?: true,
+            changeLock = p[Prefs.CHANGE_LOCK] ?: true,
+            bgOpacity = p[Prefs.BG_OPACITY] ?: 60,
+            useWallpaperBg = p[Prefs.USE_WALLPAPER_BG] ?: true,
+            imageCount = count,
+            orderMode = p[Prefs.ORDER_MODE] ?: Prefs.DEFAULT_ORDER_MODE,
+            currentImageUri = p[Prefs.CURRENT_IMAGE_URI],
+            batteryExempt = exempt,
+            usageAccess = usage,
+            foregroundOnly = p[Prefs.FOREGROUND_ONLY] ?: false,
+            watchedCount = watchedInFolder,
+            favoriteCount = favoriteInFolder,
+            unwatchedCount = (images.size - watchedInFolder).coerceAtLeast(0),
+            themeMode = themeMode,
+            accentColor = accent
+        )
+    }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState())
+
+    init {
+        refreshBatteryState()
+        viewModelScope.launch {
+            val uri = prefs.getFolderUriOnce()
+            if (!uri.isNullOrEmpty()) refresh(Uri.parse(uri))
+        }
+        // 应用每次启动都对一次服务状态。
+        // 不能放在 Compose 的 LaunchedEffect(Unit) 里——那时
+        // uiState 还是 stateIn 的初始值（全 false），DataStore 首个值还没到，
+        // 会导致「开关是开的但服务没起来」。
+        viewModelScope.launch { syncTriggerService() }
+        // 跟随壁纸取色：壁纸变了就（按 5 分钟节流）重新取一次
+        viewModelScope.launch {
+            combine(prefs.themeMode, prefs.currentImageUri) { mode, uri -> mode to uri }
+                .distinctUntilChanged()
+                .collect { (mode, uri) -> scheduleThemeExtraction(mode, uri) }
+        }
+    }
+
+    fun refreshBatteryState() {
+        val app = getApplication<Application>()
+        _batteryExempt.value = com.litejokee.wallrotator.isIgnoringBatteryOptimizations(app)
+        // 顺手把使用情况权限也刷新一下：用户从系统设置回来后不用重启 App
+        _usageAccess.value = Foreground.hasUsageAccess(app)
+    }
+
+    /** 打开「使用情况访问」系统页后回到应用时调用 */
+    fun refreshPermissions() = refreshBatteryState()
+
+    /**
+     * 刷新图片列表。
+     *
+     * 关键：FolderScanner 内部已切到 Dispatchers.IO，
+     * 这里不会阻塞 UI 线程（原版就是在这里卡死的）。
+     */
+    fun refresh(folderUri: Uri? = null) {
+        viewModelScope.launch {
+            _scanning.value = true
+            try {
+                val uri = folderUri ?: prefs.getFolderUriOnce()?.let { Uri.parse(it) }
+                if (uri == null) {
+                    _images.value = emptyList()
+                    _imageCount.value = 0
+                    return@launch
+                }
+
+                val exts = prefs.getExtensionsOnce()
+
+                // 一次性扫全量，不再分页。
+                // 原因：分页时懒加载每次只追加 200 张，1758 张要追加 9 次，
+                // 滚动条的比例也是错的。而 ImageItem 只是 Uri + 名字的元数据，
+                // 1758 个对象不到 1MB，全量加载完全不心疼。
+                //
+                // 按文件名排序：这是「顺序轮换」的基准顺序，必须稳定。
+                // SAF 的 cursor 返回顺序没有承诺，不同次扫描可能不一致。
+                val all = scanner.scan(uri, exts).sortedBy { it.name }
+                _imageCount.value = all.size
+                _images.value = all
+
+                _message.value = if (all.isEmpty()) "文件夹里没有可用图片" else null
+            } catch (e: SecurityException) {
+                _message.value = "文件夹授权已失效，请重新选择"
+                _images.value = emptyList()
+                _imageCount.value = 0
+            } catch (e: Exception) {
+                _message.value = "扫描失败: ${e.message}"
+            } finally {
+                _scanning.value = false
+            }
+        }
+    }
+
+    /** 加载更多（保留接口，当前是全量加载） */
+    fun loadMore() {
+        viewModelScope.launch {
+            val uri = prefs.getFolderUriOnce()?.let { Uri.parse(it) } ?: return@launch
+            val current = _images.value
+            if (current.size >= _imageCount.value) return@launch
+
+            try {
+                val exts = prefs.getExtensionsOnce()
+                val more = scanner.scan(
+                    uri, exts,
+                    limit = scanner.pageSize(),
+                    offset = current.size
+                )
+                _images.value = current + more
+            } catch (e: Exception) {
+                _message.value = "加载更多失败: ${e.message}"
+            }
+        }
+    }
+
+    fun onFolderSelected(uri: Uri) {
+        viewModelScope.launch {
+            prefs.setFolderUri(uri.toString())
+            // 换文件夹不清空 watched —— 按 Uri 存的意义就在这里：
+            // 换回来的时候进度还在，不会白轮一遍。
+            refresh(uri)
+            _message.value = "已选择文件夹"
+        }
+    }
+
+    fun setEnabled(v: Boolean) {
+        viewModelScope.launch {
+            prefs.setEnabled(v)
+            val ctx = getApplication<Application>()
+            if (v) {
+                WorkScheduler.schedule(ctx, prefs.getIntervalOnce())
+                _message.value = "轮换已开启"
+            } else {
+                WorkScheduler.cancel(ctx)
+                // 关掉总开关时顺手清掉「待补」：
+                // 不清的话亮屏/回桌面的补偿逻辑还会补一次，关掉之后又变一张
+                prefs.setPendingRotation(false)
+                _message.value = "轮换已停止"
+            }
+            // 【关键】总开关直接决定前台服务要不要活着。
+            // 以前只 cancel 了 WorkManager，服务仍常驻并继续响应解锁/亮屏广播，
+            // 用户看到的就是「首页开关关了，壁纸还在换」。
+            syncTriggerService()
+        }
+    }
+
+    fun setInterval(seconds: Int) {
+        viewModelScope.launch {
+            val clamped = seconds.coerceIn(10, 86400)
+            prefs.setIntervalSeconds(clamped)
+            if (prefs.getEnabledOnce()) {
+                WorkScheduler.schedule(getApplication(), clamped)
+            }
+        }
+    }
+
+    fun setUnlockTrigger(v: Boolean) = viewModelScope.launch {
+        prefs.setUnlockTrigger(v)
+        syncTriggerService()
+    }
+
+    /**
+     * 亮屏触发开关。打开时启动前台服务动态监听 ACTION_SCREEN_ON，
+     * 关闭时立刻停服释放资源。
+     */
+    fun setScreenOnTrigger(v: Boolean) = viewModelScope.launch {
+        prefs.setScreenOnTrigger(v)
+        syncTriggerService()
+    }
+
+    /**
+     * 「别的前台时暂停」开关。
+     * 打开后服务必须活着（它才是盯着「回到桌面」这一刻的组件）。
+     */
+    fun setForegroundOnly(v: Boolean) = viewModelScope.launch {
+        prefs.setForegroundOnly(v)
+        if (!v) prefs.setPendingRotation(false)
+        syncTriggerService()
+    }
+
+    /**
+     * 决定前台服务要不要活着。
+     *
+     * 判据 = **轮换总开关开着** 且（解锁触发 || 亮屏触发 || 别的前台时暂停）。
+     *
+     * 前面这个 `enabled` 是必须的：总开关关掉后没有任何轮换可做，
+     * 服务还活着只会白白响应广播、唤起进程（国产 ROM 上还会占一条常驻通知）。
+     * 这一条就是「首页关掉轮换，壁纸还在换」的直接原因。
+     *
+     * 为什么服务必须存在：USER_PRESENT 不在 Android 8+ 的隐式广播豁免名单里，
+     * Manifest 静态注册会被后台执行限制拦掉；而「回到桌面」也只能靠常驻组件轮询。
+     */
+    private suspend fun syncTriggerService() {
+        val need = prefs.getEnabledOnce() && (
+            prefs.getUnlockTriggerOnce() ||
+                prefs.getScreenOnTriggerOnce() ||
+                prefs.foregroundOnly.first()
+            )
+        if (need) ScreenMonitorService.start(getApplication())
+        else ScreenMonitorService.stop(getApplication())
+    }
+
+    fun setUnlockDelay(ms: Long) = viewModelScope.launch { prefs.setUnlockDelayMs(ms) }
+    fun setChangeHome(v: Boolean) = viewModelScope.launch { prefs.setChangeHome(v) }
+    fun setChangeLock(v: Boolean) = viewModelScope.launch { prefs.setChangeLock(v) }
+    fun setBgOpacity(v: Int) = viewModelScope.launch { prefs.setBgOpacity(v) }
+    fun setUseWallpaperBg(v: Boolean) = viewModelScope.launch { prefs.setUseWallpaperBg(v) }
+    fun setOrderMode(mode: String) = viewModelScope.launch { prefs.setOrderMode(mode) }
+
+    // ======================= 收藏 / 进度 =======================
+
+    fun toggleFavorite(item: ImageItem) {
+        viewModelScope.launch {
+            val nowFavorite = prefs.toggleFavorite(item.uriString)
+            _message.value = if (nowFavorite) "已收藏：${item.name}" else "已取消收藏"
+        }
+    }
+
+    fun resetProgress() {
+        viewModelScope.launch {
+            prefs.resetWatched()
+            _message.value = "轮换进度已重置，从头开始"
+        }
+    }
+
+    // ======================= 主题色 =======================
+
+    fun setThemeMode(mode: String) = viewModelScope.launch {
+        prefs.setThemeMode(mode)
+        // 切到「跟随壁纸」时立刻按当前壁纸取一次（仍受 5 分钟节流约束）
+        if (mode == Prefs.THEME_WALLPAPER) {
+            scheduleThemeExtraction(mode, prefs.getCurrentImageUriOnce())
+        }
+    }
+
+    fun setThemeManualColor(argb: Int) = viewModelScope.launch {
+        prefs.setThemeManualColor(argb)
+    }
+
+    fun clearThemeFail() {
+        _themeFailMessage.value = null
+    }
+
+    private var themeJob: Job? = null
+
+    /**
+     * 节流取色。
+     *
+     * 规则（按用户要求）：按时间节流，最少 5 分钟一次；失败不换色、只弹框。
+     *
+     * 【为什么不能「每次变化都起一个 delay 任务」】
+     * 定时间隔设成 10 秒时，currentImageUri 每 10 秒变一次。如果每次变化都
+     * 启动一个「等满 5 分钟再取」的任务，后一个会把前一个取消掉 ——
+     * 只要切换比节流窗口快，任务永远等不到执行，颜色会永久卡住。
+     *
+     * 所以这里只维护**一个**常驻任务：循环判断「节流到期没有」，
+     * 到期时重新读一次**当时**的当前壁纸再取色。
+     * 缺点是颜色最多滞后 5 分钟，好处是永远只对「真正正在用的那张」取色，
+     * 而且 5 分钟内最多解码一次。
+     */
+    private fun scheduleThemeExtraction(mode: String, uriStr: String?) {
+        if (mode != Prefs.THEME_WALLPAPER || uriStr.isNullOrEmpty()) {
+            themeJob?.cancel()
+            return
+        }
+        // 已经有一个在等节流了，不重复建
+        if (themeJob?.isActive == true) return
+
+        themeJob = viewModelScope.launch {
+            while (true) {
+                val snap = prefs.snapshotOnce()
+                val current = snap[Prefs.CURRENT_IMAGE_URI] ?: return@launch
+                // 这张已经取过（成功或失败都记过），不用再试
+                if (snap[Prefs.THEME_AUTO_URI] == current) return@launch
+
+                val wait = (snap[Prefs.THEME_AUTO_TIME] ?: 0L) +
+                    Prefs.THEME_THROTTLE_MS - System.currentTimeMillis()
+                if (wait > 0) {
+                    // 等够节流窗口，再回头读「那时」的壁纸，避免给一张已经换掉的图取色
+                    delay(wait)
+                    continue
+                }
+
+                val color = ThemeExtractor.extract(
+                    getApplication<Application>().contentResolver,
+                    Uri.parse(current)
+                )
+                if (color == null) {
+                    // 失败：颜色保持上一个，只记下「这张试过了」，避免反复重试
+                    prefs.saveThemeExtraction(null, current)
+                    _themeFailMessage.value =
+                        "无法从当前壁纸提取主题色，已保持上一个颜色。\n\n" +
+                            "可能是文件已删除、授权失效，或图片色彩过于单一。"
+                } else {
+                    prefs.saveThemeExtraction(color, current)
+                    _themeFailMessage.value = null
+                }
+                return@launch
+            }
+        }
+    }
+
+    // ======================= 换壁纸 =======================
+
+    /** 立即换一张（按当前顺序模式挑下一张未轮过的） */
+    fun switchNow() {
+        viewModelScope.launch {
+            _message.value = "正在切换…"
+            try {
+                _message.value = if (applyNextInternal()) "已切换" else "切换失败"
+            } catch (e: Exception) {
+                _message.value = "切换失败: ${e.message}"
+            }
+        }
+    }
+
+    /**
+     * 把指定的一张设为壁纸（预览页「设为壁纸」/ 跳转都用它）。
+     *
+     * 传 item 而不是索引：网格顺序会随着「已轮过沉底」不断变化，
+     * 索引在两次点击之间就失效了。
+     */
+    fun setWallpaper(item: ImageItem) {
+        viewModelScope.launch {
+            _message.value = "正在切换…"
+            try {
+                _message.value = if (applyItem(item)) "已设为「${item.name}」" else "切换失败"
+            } catch (e: Exception) {
+                _message.value = "切换失败: ${e.message}"
+            }
+        }
+    }
+
+    /** 打开预览前调用：把全量列表灌进来，左右滑动才能翻到任意一张 */
+    fun loadAllForPreview() {
+        viewModelScope.launch {
+            if (_images.value.size >= _imageCount.value && _images.value.isNotEmpty()) return@launch
+            _message.value = null
+            runCatching { ensureAllLoaded() }
+        }
+    }
+
+    // ======================= 预览快照 =======================
+
+    /**
+     * 打开预览那一刻的列表快照。
+     *
+     * 【为什么要冻结】预览开着的时候定时轮换照样会跑（在后台），一换
+     * `orderedImages` 就重排，pager 里正在看的那张会被换成别人。
+     *
+     * 【为什么放在 ViewModel 而不是 remember】
+     * MIUI 每次换壁纸都会按新壁纸重建应用资源，导致 Activity 被系统重建
+     * （日志：`ApplicationInfo updating` → `onDestroy` → `onCreate`）。
+     * 放在 `remember` 里一重建就没了，预览会「啪」地消失——这正是用户报的
+     * 「返回时图片刚好轮换了就直接闪没了」。ViewModel 能扛过重建。
+     */
+    private var previewSnapshot: List<ImageItem>? = null
+
+    fun beginPreview(list: List<ImageItem>) {
+        previewSnapshot = list
+    }
+
+    fun previewList(): List<ImageItem>? = previewSnapshot
+
+    fun endPreview() {
+        previewSnapshot = null
+    }
+
+    /** 统一逻辑：算出下一张并设为壁纸。手动/定时/解锁共用 */
+    private suspend fun applyNextInternal(): Boolean {
+        val items = ensureAllLoaded() ?: return false
+        val watched = prefs.getWatchedUrisOnce()
+        val favorites = prefs.getFavoriteUrisOnce()
+        val decision = Rotation.decide(
+            items, watched, favorites, prefs.getOrderModeOnce()
+        ) ?: return false
+
+        // 一轮走完：清空进度，立刻从第二轮开头继续（不空转一次）
+        if (decision.reset) prefs.resetWatched()
+
+        val ok = applyItem(decision.target)
+        if (ok && decision.reset) {
+            _message.value = "一轮已走完，重新开始第二轮"
+        }
+        return ok
+    }
+
+    /** 真正设壁纸 + 记账（标记已轮过、更新当前图、通知 UI） */
+    private suspend fun applyItem(item: ImageItem): Boolean {
+        val ok = setter.setWallpaper(
+            item.uri,
+            prefs.getChangeHomeOnce(),
+            prefs.getChangeLockOnce()
+        )
+        // 成功失败都标记：失败的多半是坏图，不标记会一直卡在池子头部重试
+        prefs.markWatched(item.uriString)
+        if (ok) {
+            prefs.setCurrentImageUri(item.uriString)
+            prefs.setLastSwitchTime(System.currentTimeMillis())
+            _switchPulse.value++
+        }
+        return ok
+    }
+
+    /** 需要全量列表（随机/下一张都要看全量），按需补扫 */
+    private suspend fun ensureAllLoaded(): List<ImageItem>? {
+        val cached = _images.value
+        if (cached.size >= _imageCount.value && cached.isNotEmpty()) return cached
+
+        val uriStr = prefs.getFolderUriOnce() ?: return cached.ifEmpty { null }
+        val all = scanner.scan(Uri.parse(uriStr), prefs.getExtensionsOnce()).sortedBy { it.name }
+        _images.value = all
+        _imageCount.value = all.size
+        return all
+    }
+
+    fun clearMessage() { _message.value = null }
+}

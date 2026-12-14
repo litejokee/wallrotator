@@ -1,0 +1,25 @@
+# ---- 签名与本地配置：绝不入库 ----
+*.jks
+*.keystore
+keystore.properties
+local.properties
+
+# ---- 构建产物 ----
+build/
+app/build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+*.ap_
+captures/
+
+# ---- IDE ----
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# ---- 临时调试产物 ----
+*.log
+tools/*.tmp

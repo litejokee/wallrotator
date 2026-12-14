@@ -1,0 +1,62 @@
+Copyright (c) 2026 litejokee
+https://github.com/litejokee
+
+壁纸轮换（WallRotator）是 litejokee 的个人原创作品。
+
+在作者另行声明适用其他开源许可证之前，适用以下条款：
+
+允许
+  1. 个人下载、安装、自用。
+  2. 原样分享安装包，前提是完整保留本文件，且不删除或隐藏
+     App「设置 → 关于」页中的开发者署名。
+
+需事先获得作者书面同意
+  1. 修改后分发（含反编译后重新打包、换壳、改名上架）。
+  2. 移除、遮挡、替换开发者署名、版本号或本许可声明。
+  3. 将本项目的代码或资源用于商业产品、收费应用、带广告的分发。
+  4. 以本项目为基础发布衍生作品。
+
+禁止
+  1. 声称本项目为自己原创，或用于任何形式的原创性申报。
+  2. 将本项目作为付费课程、付费源码、付费陪跑的赠品或卖点。
+
+免责
+  本软件按「现状」提供，不附带任何明示或暗示的担保。使用本软件
+  更换壁纸、修改系统设置所产生的任何后果，由使用者自行承担。
+
+说明
+  作者后续若将本项目开源，会以独立的 LICENSE 文件替换本文件
+  （例如 GPL-3.0 或 Apache-2.0），届时以新的许可证为准。
+
+------------------------------------------------------------------------
+
+Copyright (c) 2026 litejokee
+All rights reserved.
+
+WallRotator is a personal, original work by litejokee.
+
+Until a separate open-source license is declared, the following applies:
+
+Permitted
+  1. Download, install and use it for personal purposes.
+  2. Redistribute the unmodified package, provided this file is kept
+     intact and the developer credit in the app's "Settings -> About"
+     page is neither removed nor hidden.
+
+Requires prior written permission
+  1. Distributing modified builds (including decompile-and-repackage,
+     re-skinning, or re-publishing under another name).
+  2. Removing, obscuring or replacing the developer credit, version
+     info or this license notice.
+  3. Using the code or assets in commercial products, paid apps or
+     ad-supported distributions.
+  4. Publishing derivative works based on this project.
+
+Prohibited
+  1. Claiming this project as your own original work.
+  2. Bundling this project into paid courses, paid source-code sales
+     or similar offerings.
+
+Disclaimer
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+  THE USER ASSUMES ALL RISK ARISING FROM ITS USE.

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">壁纸轮换</string>
+
+    <!-- 作者信息。会显示在「设置 → 关于」页，也是被人拆包后仍能追溯来源的凭据 -->
+    <string name="app_author">litejokee</string>
+    <string name="app_author_url">https://github.com/litejokee</string>
+    <string name="app_copyright">© 2026 litejokee</string>
+    <string name="app_copyright_notice">原创作品。转载或二次分发请保留本署名。</string>
+</resources>

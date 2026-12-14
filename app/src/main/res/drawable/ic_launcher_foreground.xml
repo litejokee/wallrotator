@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  应用图标前景：两张扇形叠放的相片卡片。
+  用 <group> 给前层卡片加一点旋转，做出「一叠照片在轮换」的观感——
+  单纯两张正交卡片叠在一起，缩小后会被看成一个普通图片图标。
+
+  全部内容限制在 108 视口中心 72dp 安全区（约 26~84）内，
+  否则会被 MIUI 的大圆角遮罩裁掉边角。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 后层卡片：半透明白，向左上偏移 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.45"
+        android:pathData="M33,26 h28 a7,7 0 0 1 7,7 v24 a7,7 0 0 1 -7,7 h-28 a7,7 0 0 1 -7,-7 v-24 a7,7 0 0 1 7,-7 z" />
+
+    <!-- 前层卡片：整体逆时针倾斜 7°，形成扇形堆叠 -->
+    <group
+        android:pivotX="64"
+        android:pivotY="60"
+        android:rotation="-7">
+
+        <!-- 白色卡面，evenOdd 镂空出山和太阳，镂空处透出背景渐变 -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M52,38 h24 a8,8 0 0 1 8,8 v24 a8,8 0 0 1 -8,8 h-24 a8,8 0 0 1 -8,-8 v-24 a8,8 0 0 1 8,-8 z M51,70 L65,52 L82,70 z M76,47 a3,3 0 1 1 0,6 a3,3 0 1 1 0,-6 z" />
+    </group>
+</vector>

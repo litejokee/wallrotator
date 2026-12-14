@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主题图标（Android 13+ 单色）：同形状，系统按壁纸色调着色 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.55"
+        android:pathData="M33,26 h28 a7,7 0 0 1 7,7 v24 a7,7 0 0 1 -7,7 h-28 a7,7 0 0 1 -7,-7 v-24 a7,7 0 0 1 7,-7 z" />
+
+    <group
+        android:pivotX="64"
+        android:pivotY="60"
+        android:rotation="-7">
+
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M52,38 h24 a8,8 0 0 1 8,8 v24 a8,8 0 0 1 -8,8 h-24 a8,8 0 0 1 -8,-8 v-24 a8,8 0 0 1 8,-8 z M51,70 L65,52 L82,70 z M76,47 a3,3 0 1 1 0,6 a3,3 0 1 1 0,-6 z" />
+    </group>
+</vector>

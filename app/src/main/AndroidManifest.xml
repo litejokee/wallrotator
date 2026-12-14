@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 设壁纸：核心权限 -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+
+    <!-- 解锁触发：需要监听屏幕解锁 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- 通知：WorkManager 任务进度提示（可选） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!--
+        使用情况访问：只用来判断「现在前台是不是桌面」，
+        好让定时轮换在没有别的应用挡着的时候才换。纯本地统计，不联网。
+
+        这是特殊权限，必须由用户在 系统设置 → 使用情况访问 里手动打开；
+        没打开时功能自动降级成「不判断前台」，不影响其他任何功能。
+    -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!--
+      精确闹钟：短间隔（< 15 分钟）轮换必须用精确 alarm。
+      Android 对非精确 alarm 有硬性下限——实测小米把 10 秒强制改成
+      repeatInterval=60000（60 秒）+ 45 秒模糊窗口，实际 60~105 秒才触发一次。
+      注意：Android 12+ 还需要用户在系统设置里手动授权「闹钟和提醒」。
+    -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+    <!--
+      电池优化豁免：不加这个，MIUI/EMUI 等国产 ROM 会在锁屏后冻结进程，
+      alarm 不触发、解锁广播收不到，表现为「必须点开 App 才生效」。
+    -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!--
+      亮屏监听用的前台服务。
+      ACTION_SCREEN_ON 无法静态注册（registered-only broadcast），
+      要监听「亮屏就切」必须有存活组件，这里用前台服务实现。
+      只在用户打开「亮屏时切换」开关时启动，关掉立即停。
+    -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!--
+      注意：刻意不申请以下权限
+      - READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE：不需要，图片通过 SAF 授权读取
+      - INTERNET：不需要，图片全在本地，杜绝任何外传可能
+    -->
+
+    <application
+        android:name=".WallRotatorApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.WallRotator"
+        tools:targetApi="37">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|locale|layoutDirection|keyboardHidden|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          解锁监听：用静态注册的 BroadcastReceiver 接收 ACTION_USER_PRESENT。
+          Android 8.0+ 无法静态注册隐式广播，但 ACTION_USER_PRESENT / ACTION_BOOT_COMPLETED
+          属于豁免列表，静态注册仍然有效。
+
+          【必须 exported="true"】
+          USER_PRESENT / BOOT_COMPLETED 由 system_server（UID 1000）发出，
+          如果写 exported="false"，系统会认为「只接受同 UID 应用的广播」而直接丢弃，
+          表现为 receiver 永远不触发。这是之前「解锁切换完全不生效」的真正原因。
+          安全性：onReceive 只认 USER_PRESENT / BOOT_COMPLETED 两个 action，
+          别的应用伪造顶多触发一次壁纸切换，无实际危害。
+        -->
+        <receiver
+            android:name=".work.UnlockReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          精确 Alarm 触发器：短间隔（< 15 分钟）轮换靠它。
+          必须静态注册，否则 PendingIntent 触发时系统找不到接收器，
+          alarm 会「登记成功但永不触发」（实测踩过这个坑）。
+        -->
+        <receiver
+            android:name=".work.AlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!--
+          亮屏监听服务（可选）。仅在用户打开「亮屏时切换」时运行。
+          specialUse 是 Android 14+ 的要求，属性里说明具体用途。
+        -->
+        <service
+            android:name=".work.ScreenMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="listen_screen_on_to_rotate_wallpaper" />
+        </service>
+
+    </application>
+
+</manifest>
