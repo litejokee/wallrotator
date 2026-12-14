@@ -3,10 +3,9 @@
 一个轻量的 Android 壁纸轮换工具。选定一个本地文件夹，按间隔自动换壁纸，并从每张图里取主色，
 让整个界面的强调色跟着壁纸一起变。
 
-Kotlin + Jetpack Compose，单 Activity，手写依赖注入，无第三方 DI / 无网络请求 / 无广告 / 不收集任何数据。
+Kotlin + Jetpack Compose，单 Activity，手写依赖注入。无第三方 DI、无广告、不收集任何数据。
 
 - 包名 `com.litejokee.wallrotator` · 最低 Android 8.0（API 26）
-- 作者 [litejokee](https://github.com/litejokee)
 
 ---
 
@@ -55,7 +54,9 @@ Kotlin + Jetpack Compose，单 Activity，手写依赖注入，无第三方 DI /
 | 忽略电池优化 | 锁屏后不被系统冻结 | 后台轮换会停 |
 | 自启动 | 开机后恢复轮换 | 重启手机后需手动打开一次 |
 
-图片只从本机文件夹读取，全部处理在本地完成，App 不联网。
+图片只从本机文件夹读取，解码、取色、设壁纸全部在本机完成。
+
+唯一联网行为是 App 内的「检查更新」：向本仓库的 Release 接口问一次最新版本号，不上传任何数据。
 
 ---
 
@@ -82,17 +83,7 @@ keyPassword=...
 
 ---
 
-## 文档
+## 反馈
 
-- [DESIGN.md](DESIGN.md) — 架构、模块职责、关键实现取舍，以及每个已修 bug 的根因与修法。
-  改动过这个项目的人（或未来的自己）先看它。
-- [CHANGELOG.md](CHANGELOG.md) — 逐版本改动记录，只追加。
-- [LICENSE](LICENSE) — 使用条款。
-
----
-
-## 许可
-
-个人原创作品。允许个人安装自用、原样分享安装包（须完整保留 `LICENSE`，
-且不得删除或隐藏 App「设置 → 关于」中的开发者署名）。
-完整条款见 [LICENSE](LICENSE)。
+有问题请开 [Issue](https://github.com/litejokee/wallrotator/issues)。
+只想用的话，直接下 Release 里的安装包即可，不必看源码。
