@@ -379,7 +379,7 @@ private fun TopBar(
                 color = if (dark) Color.White else Color(0xFF10131A)
             )
             Text(
-                text = "私密 · 本地 · 不联网",
+                text = "私密 · 本地 · 不上传",
                 fontSize = 12.sp,
                 color = if (dark) Color.White.copy(alpha = 0.55f) else Color(0xFF10131A).copy(alpha = 0.5f)
             )

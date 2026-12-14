@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   FileProvider 共享范围：只开 cache/update 这一个子目录。
+   APK 下载到这里，由系统安装器通过 content:// 读取。
+   不要写成 <root-path> —— 那等于把整个缓存目录暴露出去。
+-->
+<paths>
+    <cache-path
+        name="update"
+        path="update/" />
+</paths>

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -39,7 +40,9 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +92,14 @@ fun SettingsScreen(
 
     var intervalText by remember(state.intervalSeconds) {
         mutableStateOf(state.intervalSeconds.toString())
+    }
+
+    val updateUi by vm.updateUi.collectAsStateWithLifecycle()
+    val lastCheck by vm.lastUpdateCheck.collectAsStateWithLifecycle()
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    // 只有「真的查到了新版本」才弹框；查不到/没网/已最新都只在行里显示
+    LaunchedEffect(updateUi) {
+        if (updateUi is MainViewModel.UpdateUi.Found) showUpdateDialog = true
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -470,6 +481,25 @@ fun SettingsScreen(
 
                         RowDivider(dark)
 
+                        UpdateRow(
+                            update = updateUi,
+                            lastCheck = lastCheck,
+                            dark = dark,
+                            textColor = textColor,
+                            accent = accent,
+                            onClick = {
+                                when (updateUi) {
+                                    is MainViewModel.UpdateUi.Found -> showUpdateDialog = true
+                                    is MainViewModel.UpdateUi.NeedPermission -> vm.installDownloaded()
+                                    is MainViewModel.UpdateUi.Checking,
+                                    is MainViewModel.UpdateUi.Downloading -> Unit
+                                    else -> vm.checkUpdate()
+                                }
+                            }
+                        )
+
+                        RowDivider(dark)
+
                         // 开发者署名。做成可点的：既是署名，也是「原创出处」的入口。
                         // 别人拆包重打包，删掉这一行就违反 LICENSE；留着就还能追溯到作者。
                         Row(
@@ -514,7 +544,15 @@ fun SettingsScreen(
                         RowDivider(dark)
 
                         HintText(
-                            "不联网、不上传。后缀改成 .wpr / .prv / .sec / .wprimg 后，" +
+                            "图片只在本机读取和处理。联网只发生在你点「检查更新」时：" +
+                                "向 GitHub 查一次最新版本号并下载安装包，不上传任何数据。",
+                            dark
+                        )
+
+                        RowDivider(dark)
+
+                        HintText(
+                            "后缀改成 .wpr / .prv / .sec / .wprimg 后，" +
                                 "图库和其他应用都读不到，只有本应用能读。",
                             dark
                         )
@@ -524,6 +562,159 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // 发现新版本时的确认框。不自动下载，用户点了才下。
+        val found = updateUi as? MainViewModel.UpdateUi.Found
+        if (showUpdateDialog && found != null) {
+            val info = found.info
+            AlertDialog(
+                onDismissRequest = {
+                    showUpdateDialog = false
+                    vm.dismissUpdate()
+                },
+                // 对话框不叠在壁纸上，所以用接近实色的底，保证更新说明读得清
+                containerColor = if (dark) Color(0xFF171A21) else Color(0xFFF7F8FB),
+                titleContentColor = textColor,
+                textContentColor = textColor.copy(alpha = 0.8f),
+                title = {
+                    Text(
+                        "发现新版本 v${info.versionName}",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                text = {
+                    Column {
+                        Text(
+                            buildString {
+                                append("当前 v${BuildConfig.VERSION_NAME}")
+                                if (info.sizeBytes > 0) {
+                                    append(" · ")
+                                    append("%.1f MB".format(info.sizeBytes / 1024.0 / 1024.0))
+                                }
+                            },
+                            fontSize = 12.sp,
+                            color = textColor.copy(alpha = 0.5f)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            info.notes.lineSequence()
+                                .map { it.trimEnd() }
+                                .filter { it.isNotBlank() }
+                                .take(14)
+                                .joinToString("\n"),
+                            fontSize = 13.sp,
+                            color = textColor.copy(alpha = 0.82f)
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showUpdateDialog = false
+                        vm.downloadAndInstall()
+                    }) {
+                        Text("下载并安装", color = accent.base, fontWeight = FontWeight.Medium)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showUpdateDialog = false
+                        vm.dismissUpdate()
+                    }) {
+                        Text("以后再说", color = textColor.copy(alpha = 0.6f))
+                    }
+                }
+            )
+        }
+    }
+}
+
+/** 「检查更新」这一行：右侧显示状态，整行可点 */
+@Composable
+private fun UpdateRow(
+    update: MainViewModel.UpdateUi,
+    lastCheck: Long,
+    dark: Boolean,
+    textColor: Color,
+    accent: Accent,
+    onClick: () -> Unit
+) {
+    val clickable: Boolean
+    val hint: String
+    val highlight: Boolean
+    when (update) {
+        is MainViewModel.UpdateUi.Found -> {
+            clickable = true
+            hint = "v${update.info.versionName} 可更新"
+            highlight = true
+        }
+        is MainViewModel.UpdateUi.Downloading -> {
+            clickable = false
+            hint = "下载中 ${update.percent}%"
+            highlight = true
+        }
+        is MainViewModel.UpdateUi.NeedPermission -> {
+            clickable = true
+            hint = "需允许安装，点此去设置"
+            highlight = true
+        }
+        MainViewModel.UpdateUi.Checking -> {
+            clickable = false
+            hint = "检查中…"
+            highlight = false
+        }
+        MainViewModel.UpdateUi.Latest -> {
+            clickable = true
+            hint = "已是最新"
+            highlight = false
+        }
+        MainViewModel.UpdateUi.Failed -> {
+            clickable = true
+            hint = "检查失败，点此重试"
+            highlight = false
+        }
+        MainViewModel.UpdateUi.Idle -> {
+            clickable = true
+            hint = relativeCheckTime(lastCheck)
+            highlight = false
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = clickable, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("检查更新", fontSize = 15.sp, color = textColor)
+        Spacer(Modifier.weight(1f))
+        Text(
+            hint,
+            fontSize = 13.sp,
+            color = if (highlight) accent.base else textColor.copy(alpha = 0.5f)
+        )
+        if (clickable) {
+            Spacer(Modifier.width(3.dp))
+            Text(
+                "›",
+                fontSize = 15.sp,
+                color = if (highlight) accent.base.copy(alpha = 0.8f) else textColor.copy(alpha = 0.35f)
+            )
+        }
+    }
+}
+
+/** 把时间戳说成人话，避免用户对着 "1734260000000" 发呆 */
+private fun relativeCheckTime(ms: Long): String {
+    if (ms <= 0L) return "点此检查"
+    val diff = System.currentTimeMillis() - ms
+    return when {
+        diff < 0 -> "点此检查"
+        diff < 60_000L -> "刚刚检查过"
+        diff < 3_600_000L -> "${diff / 60_000L} 分钟前检查过"
+        diff < 86_400_000L -> "${diff / 3_600_000L} 小时前检查过"
+        else -> "${diff / 86_400_000L} 天前检查过"
     }
 }
 

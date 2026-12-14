@@ -25,8 +25,8 @@ android {
         applicationId = "com.litejokee.wallrotator"
         minSdk = 26
         targetSdk = 37
-        versionCode = 12
-        versionName = "1.2.7"
+        versionCode = 13
+        versionName = "1.3.0"
 
         vectorDrawables { useSupportLibrary = true }
     }

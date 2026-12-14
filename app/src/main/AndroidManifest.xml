@@ -47,9 +47,18 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!--
+      联网：只用在「设置 → 关于 → 检查更新」这一处，请求
+      api.github.com 上本仓库的 Release 信息，然后下载 APK。
+      不上传任何数据，不做任何统计上报。
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- 内置更新：把下载好的 APK 交给系统安装器（仍需用户点确认，不会静默安装） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!--
       注意：刻意不申请以下权限
       - READ_MEDIA_IMAGES / READ_EXTERNAL_STORAGE：不需要，图片通过 SAF 授权读取
-      - INTERNET：不需要，图片全在本地，杜绝任何外传可能
     -->
 
     <application
@@ -119,6 +128,20 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="listen_screen_on_to_rotate_wallpaper" />
         </service>
+
+        <!--
+          内置更新：把 cache/update 下的 APK 以 content:// 交给系统安装器。
+          Android 7+ 禁止用 file:// 传包，必须走 FileProvider。
+        -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 

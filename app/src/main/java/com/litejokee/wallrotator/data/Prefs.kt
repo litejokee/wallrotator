@@ -116,6 +116,14 @@ class Prefs(private val context: Context) {
         /** 上一次提取的时间戳，用于 5 分钟节流 */
         val THEME_AUTO_TIME = longPreferencesKey("theme_auto_time")
 
+        /**
+         * 上一次「检查更新」成功返回的时刻。
+         *
+         * 只用来在设置页显示「几小时前检查过」，避免用户反复点。
+         * 检查失败不写这个值，所以它永远代表"真的连上过"。
+         */
+        val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
+
         /** 默认私密后缀 */
         val DEFAULT_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "webp", "bmp", "heic",
@@ -172,6 +180,9 @@ class Prefs(private val context: Context) {
     val themeMode: Flow<String> = flow.map { it[THEME_MODE] ?: DEFAULT_THEME_MODE }
     val themeManualColor: Flow<Int> = flow.map { it[THEME_MANUAL_COLOR] ?: DEFAULT_ACCENT }
     val themeAutoColor: Flow<Int> = flow.map { it[THEME_AUTO_COLOR] ?: DEFAULT_ACCENT }
+
+    /** 0 表示从未成功检查过 */
+    val lastUpdateCheck: Flow<Long> = flow.map { it[LAST_UPDATE_CHECK] ?: 0L }
 
     suspend fun setFolderUri(uri: String?) = context.dataStore.edit {
         if (uri == null) it.remove(FOLDER_URI) else it[FOLDER_URI] = uri
@@ -244,6 +255,10 @@ class Prefs(private val context: Context) {
     suspend fun setThemeMode(mode: String) = context.dataStore.edit { it[THEME_MODE] = mode }
     suspend fun setThemeManualColor(argb: Int) =
         context.dataStore.edit { it[THEME_MANUAL_COLOR] = argb }
+
+    suspend fun setLastUpdateCheck(timeMs: Long) = context.dataStore.edit {
+        it[LAST_UPDATE_CHECK] = timeMs
+    }
 
     /** 记录一次提取结果。失败时只更新时间/来源图，颜色保持上一次的 */
     suspend fun saveThemeExtraction(

@@ -7,14 +7,20 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.litejokee.wallrotator.BuildConfig
 import com.litejokee.wallrotator.data.FolderScanner
 import com.litejokee.wallrotator.data.ImageItem
 import com.litejokee.wallrotator.data.Prefs
 import com.litejokee.wallrotator.data.Rotation
 import com.litejokee.wallrotator.data.ThemeExtractor
+import com.litejokee.wallrotator.update.ApkInstaller
+import com.litejokee.wallrotator.update.GithubUpdate
+import com.litejokee.wallrotator.update.UpdateInfo
+import com.litejokee.wallrotator.update.Version
 import com.litejokee.wallrotator.util.Foreground
 import com.litejokee.wallrotator.wallpaper.WallpaperSetter
 import com.litejokee.wallrotator.work.WorkScheduler
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -178,6 +184,112 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState())
+
+    // ==================== 检查更新 ====================
+
+    /**
+     * 更新流程的状态。
+     *
+     * 只有 [Found] 会弹对话框；其余状态都压缩成设置页里的一行文字。
+     * 网络失败（公司网 / 墙 / 限流）一律安静降级成 [Failed]，不打断使用者。
+     */
+    sealed interface UpdateUi {
+        data object Idle : UpdateUi
+        data object Checking : UpdateUi
+        data object Latest : UpdateUi
+        data class Found(val info: UpdateInfo) : UpdateUi
+        data class Downloading(val percent: Int) : UpdateUi
+        data class NeedPermission(val file: File) : UpdateUi
+        data object Failed : UpdateUi
+    }
+
+    private val _update = MutableStateFlow<UpdateUi>(UpdateUi.Idle)
+    val updateUi: StateFlow<UpdateUi> = _update.asStateFlow()
+
+    /** 上次成功检查的时间，0 = 从没查过 */
+    val lastUpdateCheck: StateFlow<Long> = prefs.lastUpdateCheck
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+
+    fun checkUpdate() {
+        val s = _update.value
+        if (s is UpdateUi.Checking || s is UpdateUi.Downloading) return
+        viewModelScope.launch {
+            _update.value = UpdateUi.Checking
+            val info = GithubUpdate.fetchLatest()
+            if (info == null) {
+                _update.value = UpdateUi.Failed
+                return@launch
+            }
+            prefs.setLastUpdateCheck(System.currentTimeMillis())
+            _update.value = if (Version.isNewer(info.versionName, BuildConfig.VERSION_NAME)) {
+                UpdateUi.Found(info)
+            } else {
+                UpdateUi.Latest
+            }
+        }
+    }
+
+    fun downloadAndInstall() {
+        val found = _update.value as? UpdateUi.Found ?: return
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            _update.value = UpdateUi.Downloading(0)
+            val target = ApkInstaller.cacheTarget(app, found.info.versionName)
+            val ok = runCatching {
+                ApkInstaller.download(found.info.downloadUrl, target) { pct ->
+                    _update.value = UpdateUi.Downloading(pct)
+                }
+            }.isSuccess
+            if (!ok) {
+                runCatching { target.delete() }
+                _update.value = UpdateUi.Failed
+                return@launch
+            }
+
+            // 验签不过 = 不是同一个签名者的包，删掉，不给"再试一次"的机会
+            if (!ApkInstaller.verifySignature(app, target)) {
+                runCatching { target.delete() }
+                _update.value = UpdateUi.Failed
+                return@launch
+            }
+
+            if (!ApkInstaller.canInstall(app)) {
+                _update.value = UpdateUi.NeedPermission(target)
+                return@launch
+            }
+            launchInstall(app, target)
+        }
+    }
+
+    /**
+     * 点「需允许安装」这一行时调用。
+     *
+     * 两种情况：还没给权限 → 打开系统设置；已经给了（用户从设置页回来了）
+     * → 直接装。所以这个方法要自己判断，不能让 UI 写死成"总是去设置"，
+     * 否则用户授权回来再点一次还是跳设置，永远装不上。
+     */
+    fun installDownloaded() {
+        val file = (_update.value as? UpdateUi.NeedPermission)?.file ?: return
+        val app = getApplication<Application>()
+        if (!ApkInstaller.canInstall(app)) {
+            ApkInstaller.openInstallPermissionSettings(app)
+            return
+        }
+        launchInstall(app, file)
+    }
+
+    fun openInstallPermissionSettings() =
+        ApkInstaller.openInstallPermissionSettings(getApplication())
+
+    fun dismissUpdate() {
+        _update.value = UpdateUi.Idle
+    }
+
+    private fun launchInstall(app: Application, file: File) {
+        runCatching { ApkInstaller.install(app, file) }
+            .onSuccess { _update.value = UpdateUi.Idle }
+            .onFailure { _update.value = UpdateUi.Failed }
+    }
 
     init {
         refreshBatteryState()
