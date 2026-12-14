@@ -106,7 +106,7 @@ fun SettingsScreen(
         WallpaperBackdrop(
             imageModel = if (state.useWallpaperBg) state.currentImageUri else null,
             dark = dark,
-            scrimAlpha = (state.bgOpacity / 100f).coerceAtLeast(0.35f)
+            scrimAlpha = state.bgOpacity / 100f
         ) {
             Column(
                 modifier = Modifier
@@ -326,41 +326,33 @@ fun SettingsScreen(
 
                         SwitchRow(
                             dark = dark,
-                            title = "别的前台时暂停",
+                            title = "仅桌面时切换",
                             checked = state.foregroundOnly,
                             onCheckedChange = { vm.setForegroundOnly(it) }
                         )
 
-                        when {
-                            // 开了但没授权：就地给个入口，不然开关形同虚设
-                            state.foregroundOnly && !state.usageAccess -> {
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { onRequestUsageAccess() }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "需要授予「使用情况访问」",
-                                        fontSize = 12.sp,
-                                        color = accent.base,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                        null,
-                                        Modifier.size(16.dp),
-                                        tint = accent.base
-                                    )
-                                }
-                            }
-                            state.foregroundOnly -> {
-                                Spacer(Modifier.height(6.dp))
-                                HintText(
-                                    "应用内、息屏时不换；回桌面 1.5 秒后补一次\n需常驻一条静默通知",
-                                    dark
+                        // 只有「开了但没授权」时才出现这一行：开关点了没反应才需要解释，
+                        // 一切正常时不该有小字占地方
+                        if (state.foregroundOnly && !state.usageAccess) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onRequestUsageAccess() }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "去授予「使用情况访问」",
+                                    fontSize = 12.sp,
+                                    color = accent.base,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    null,
+                                    Modifier.size(16.dp),
+                                    tint = accent.base
                                 )
                             }
                         }
@@ -383,7 +375,7 @@ fun SettingsScreen(
                             RowDivider(dark)
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("背景遮罩", fontSize = 15.sp, color = textColor)
+                                Text("背景虚化", fontSize = 15.sp, color = textColor)
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     "${state.bgOpacity}%",
@@ -544,14 +536,6 @@ fun SettingsScreen(
                         RowDivider(dark)
 
                         HintText(
-                            "图片只在本机读取和处理。联网只发生在你点「检查更新」时：" +
-                                "向 GitHub 查一次最新版本号并下载安装包，不上传任何数据。",
-                            dark
-                        )
-
-                        RowDivider(dark)
-
-                        HintText(
                             "后缀改成 .wpr / .prv / .sec / .wprimg 后，" +
                                 "图库和其他应用都读不到，只有本应用能读。",
                             dark
@@ -584,29 +568,15 @@ fun SettingsScreen(
                     )
                 },
                 text = {
-                    Column {
-                        Text(
-                            buildString {
-                                append("当前 v${BuildConfig.VERSION_NAME}")
-                                if (info.sizeBytes > 0) {
-                                    append(" · ")
-                                    append("%.1f MB".format(info.sizeBytes / 1024.0 / 1024.0))
-                                }
-                            },
-                            fontSize = 12.sp,
-                            color = textColor.copy(alpha = 0.5f)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            info.notes.lineSequence()
-                                .map { it.trimEnd() }
-                                .filter { it.isNotBlank() }
-                                .take(14)
-                                .joinToString("\n"),
-                            fontSize = 13.sp,
-                            color = textColor.copy(alpha = 0.82f)
-                        )
-                    }
+                    Text(
+                        info.notes.lineSequence()
+                            .map { it.trimEnd() }
+                            .filter { it.isNotBlank() }
+                            .take(14)
+                            .joinToString("\n"),
+                        fontSize = 13.sp,
+                        color = textColor.copy(alpha = 0.82f)
+                    )
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -655,7 +625,8 @@ private fun UpdateRow(
         }
         is MainViewModel.UpdateUi.NeedPermission -> {
             clickable = true
-            hint = "需允许安装，点此去设置"
+            // 不解释"要去系统里允许安装"——点一下就知道了，解决不了的人也走不到这里
+            hint = "点击安装"
             highlight = true
         }
         MainViewModel.UpdateUi.Checking -> {

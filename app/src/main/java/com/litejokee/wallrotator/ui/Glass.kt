@@ -106,16 +106,23 @@ fun GlassCard(
  * 全屏壁纸背景：模糊壁纸 + 色调叠加。
  *
  * @param imageModel 壁纸图（Uri / String）
- * @param scrimAlpha 遮罩强度，保证前面文字可读
+ * @param scrimAlpha 虚化强度 0..1：0 = 原图清晰，1 = 最糊最暗
  */
 @Composable
 fun WallpaperBackdrop(
     imageModel: Any?,
     dark: Boolean,
     scrimAlpha: Float,
-    blurRadius: Dp = 28.dp,
+    maxBlur: Dp = 28.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
+    // 模糊要跟着滑杆走，不能是常数。
+    //
+    // 【为什么】之前模糊恒为 28dp，滑杆只改压暗 —— 用户把「遮罩」拉到 0，
+    // 图还是糊的，自然会觉得「我明明拉到 0 了怎么没变化」。一个滑杆就该
+    // 控制一件事的完整效果：它叫虚化，就得同时决定模糊和压暗。
+    // 60% 正好对应满额 28dp，所以默认观感和旧版一致。
+    val blur = maxBlur * (scrimAlpha / 0.6f).coerceIn(0f, 1f)
     // 渐变兜底必须**常驻在最底层**，不能只在「没有壁纸」时画。
     // 背景图是异步解码的，页面刚组合出来的那几帧里 AsyncImage 还什么都没画，
     // 这时如果没有底色，透出去的就是窗口背景（浅色主题下是纯白）——
@@ -150,7 +157,8 @@ fun WallpaperBackdrop(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(blurRadius)
+                        // blur(0.dp) 在部分 Compose 版本上不被接受，这里显式跳过
+                        .then(if (blur > 0.dp) Modifier.blur(blur) else Modifier)
                 )
             } else {
                 // 底色已经在最底层铺好了，这里什么都不画

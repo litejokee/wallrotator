@@ -952,6 +952,15 @@ private fun ImagePagerOverlay(
     val expand = remember { Animatable(if (origin == null) 1f else 0f) }
     var closing by remember { mutableStateOf(false) }
 
+    // 双指缩放时立刻把翻页关掉。
+    //
+    // 【为什么必须这么做】两根手指不是同时到达的：先落下的那根会被 HorizontalPager
+    // 当成单指滑动，位移一过 touchSlop 它就开始翻页。等第二根手指到了，我们再 consume
+    // 也没用——pager 的拖拽已经接管了，手指抬起就翻走一张。
+    // 把 userScrollEnabled 置 false 会让 pager 的 pointerInput 以新的 key 重启，
+    // 正在进行的拖拽随之取消并回弹，比事后补救可靠。
+    var pinching by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         if (origin != null) expand.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
     }
@@ -1068,7 +1077,8 @@ private fun ImagePagerOverlay(
                     HorizontalPager(
                         state = pagerState,
                         modifier = Modifier.fillMaxSize(),
-                        beyondViewportPageCount = 1
+                        beyondViewportPageCount = 1,
+                        userScrollEnabled = !pinching
                     ) { page ->
                         val item = images.getOrNull(page) ?: return@HorizontalPager
                         // 裁到本页边界：pager 不会自动裁子项，图一放大就会把相邻页
@@ -1077,6 +1087,7 @@ private fun ImagePagerOverlay(
                             ZoomableImage(
                                 item = item,
                                 isActive = page == currentIndex,
+                                onPinch = { pinching = it },
                                 // 还原进度比容器收缩**更快**（前 55% 走完）：
                                 // 两者等速的话，中间帧永远是「放大的局部被裁在小框里」，
                                 // 看起来就像图直接消失。先把整张归位，再整体缩回格子。
@@ -1312,6 +1323,8 @@ private fun ZoomableImage(
      * 240ms 里不需要重组这一页。
      */
     zoomReset: () -> Float = { 0f },
+    /** 进入/离开双指手势时上报，用来临时关掉外层 pager 的翻页 */
+    onPinch: (Boolean) -> Unit = {},
     /** 解码完成后把宽高比报上去 —— 收起动画要靠它算出「放大多少才等于缩略图的 Crop」 */
     onIntrinsicAspect: (Float) -> Unit = {}
 ) {
@@ -1355,47 +1368,58 @@ private fun ZoomableImage(
                 if (!isActive) return@pointerInput
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
-                    // 单指是否已经「真的拖起来」。
-                    // 不能一按下就接管：放大状态下 scale>1.01 恒成立，如果无条件 consume，
-                    // 轻点会被吃掉，detectTapGestures 就永远收不到双击 —— 双击缩不回去。
-                    // 必须等位移超过触摸 slop 才算拖动。
-                    var panning = false
-                    do {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.count { it.pressed }
-                        val zoomDelta = event.calculateZoom()
-                        val panDelta = event.calculatePan()
+                    var pinchingNow = false
+                    try {
+                        // 单指是否已经「真的拖起来」。
+                        // 不能一按下就接管：放大状态下 scale>1.01 恒成立，如果无条件 consume，
+                        // 轻点会被吃掉，detectTapGestures 就永远收不到双击 —— 双击缩不回去。
+                        // 必须等位移超过触摸 slop 才算拖动。
+                        var panning = false
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.count { it.pressed }
+                            val zoomDelta = event.calculateZoom()
+                            val panDelta = event.calculatePan()
 
-                        val multiTouch = pressed > 1
-                        if (!multiTouch && scale > 1.01f && !panning &&
-                            panDelta.getDistance() > viewConfiguration.touchSlop
-                        ) {
-                            panning = true
-                        }
-
-                        if (multiTouch || panning) {
-                            // 手指接管：立刻掐掉可能还在跑的双击动画，
-                            // 否则动画每帧都在写 scale，会跟手势互相抢
-                            zoomJob?.cancel()
-
-                            val newScale = (scale * zoomDelta).coerceIn(1f, 6f)
-                            val (nx, ny) = if (newScale > 1.001f) {
-                                clampPan(
-                                    newScale,
-                                    offsetX + panDelta.x,
-                                    offsetY + panDelta.y,
-                                    size.width.toFloat(),
-                                    size.height.toFloat()
-                                )
-                            } else {
-                                0f to 0f
+                            val multiTouch = pressed > 1
+                            // 第二根手指一落下就通知外层禁翻页，别等它产生位移
+                            if (multiTouch && !pinchingNow) {
+                                pinchingNow = true
+                                onPinch(true)
                             }
-                            scale = newScale
-                            offsetX = nx
-                            offsetY = ny
-                            event.changes.forEach { it.consume() }
-                        }
-                    } while (event.changes.any { it.pressed })
+                            if (!multiTouch && scale > 1.01f && !panning &&
+                                panDelta.getDistance() > viewConfiguration.touchSlop
+                            ) {
+                                panning = true
+                            }
+
+                            if (multiTouch || panning) {
+                                // 手指接管：立刻掐掉可能还在跑的双击动画，
+                                // 否则动画每帧都在写 scale，会跟手势互相抢
+                                zoomJob?.cancel()
+
+                                val newScale = (scale * zoomDelta).coerceIn(1f, 6f)
+                                val (nx, ny) = if (newScale > 1.001f) {
+                                    clampPan(
+                                        newScale,
+                                        offsetX + panDelta.x,
+                                        offsetY + panDelta.y,
+                                        size.width.toFloat(),
+                                        size.height.toFloat()
+                                    )
+                                } else {
+                                    0f to 0f
+                                }
+                                scale = newScale
+                                offsetX = nx
+                                offsetY = ny
+                                event.changes.forEach { it.consume() }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        // 手指全抬起（或手势被取消）才恢复翻页
+                        if (pinchingNow) onPinch(false)
+                    }
                 }
             }
             .pointerInput(isActive) {
