@@ -527,3 +527,13 @@ sed -i 's/tween(300, easing = FastOutSlowInEasing)/tween(1500, easing = FastOutS
 - 屏幕坐标 = 截图缩略坐标 × (1200 / 缩略宽)；最稳还是 `uiautomator dump` 读 `bounds`
 - 点击前先 `input keyevent KEYCODE_WAKEUP`，屏幕休眠时所有操作都无效
 
+
+---
+
+## 2026-12-14 · 开源发布（文档与工具，未改代码）
+
+- 仓库上线：<https://github.com/litejokee/wallrotator>（公开），tag `v1.2.7` + Release 附 APK
+- 新增 `README.md`：功能、权限表、构建步骤、文档索引（内容逐条对过代码）
+- 新增 `tools/push-via-api.py`：本机 `github.com` 不通，改用 Git Data API 推送（§18.2）
+- `DESIGN.md` 新增 §18「远程仓库与发布」：网络现状、推送脚本、发 Release 步骤、token 约定
+- `DESIGN.md` §16.2 记下已定的内置更新方案（公开仓库查 Releases API）及三个必做前提（权限/验签/静默失败）

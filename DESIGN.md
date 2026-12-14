@@ -5,7 +5,9 @@
 > 这份文档的目标：**不依赖任何对话历史**，任何人（或别的 AI 工具）拿走后能独立继续维护。
 > 变更记录看 [`CHANGELOG.md`](./CHANGELOG.md)，本文只讲「现在是什么样、为什么是这样」。
 >
-> 最后更新：v1.2.6（2026-12-13）
+> 最后更新：v1.2.7（2026-12-14）
+
+仓库：<https://github.com/litejokee/wallrotator> · 推送方式见 §18（本机 `github.com` 不通，走 API）
 
 ---
 
@@ -635,6 +637,7 @@ bash tools/audit-rotate-gates.sh   # 输出 PASS/FAIL，退出码非 0 表示有
 7. 往 `CHANGELOG.md` 追加一条：**版本 / 日期 / 改了什么 / 为什么**
 8. 清理测试截图（`D:/WorkSpeace/output/*.png`、`ui.xml`）
 9. `grep -rn "DEBUG-\|TODO-TEMP"` 确认没有调试残留
+10. 推到 GitHub 并发 Release（见 §18）：`python tools/push-via-api.py` + 上传 APK
 
 版本号规则：修 bug +0.0.1，加功能 +0.1.0。
 
@@ -687,7 +690,29 @@ bash tools/audit-rotate-gates.sh   # 输出 PASS/FAIL，退出码非 0 表示有
 - 绑定服务商（Wallhaven/Unsplash/Bing）：要 API key，开源体验差
 - **通用型**：用户填「随机图片 URL」或「JSON 列表 URL」，不绑供应商、不需要 key
 
-### 16.2 其他候选
+### 16.2 内置检查更新（用户已定方案，尚未开工）
+
+需求：App 里能检查新版本，发现新版直接下载安装。
+
+**方案 A —— 已选**：仓库公开，App 匿名请求
+`https://api.github.com/repos/litejokee/wallrotator/releases/latest`，
+取 `tag_name` 比 `BuildConfig.VERSION_NAME`，从 `assets[0].browser_download_url` 下载 APK。
+零成本、无需 key。未认证请求限 60 次/小时（按 IP），一天查一次远够用。
+
+**开工时必须一起做的三件事**（少一件都是坑）
+
+1. **权限**：加 `INTERNET`，并把 §11 与 README 的「不联网」文案改成
+   **「仅检查更新时访问 GitHub 指定地址，不上传任何数据」**；仍需 `REQUEST_INSTALL_PACKAGES`
+   + `FileProvider` + 系统安装器 Intent（Android 8+ 必须走 `PackageInstaller` 或 `ACTION_INSTALL_PACKAGE`）
+2. **签名校验**：下载完**先验签**再弹安装。比对 `PackageManager.getPackageArchiveInfo()`
+   的 `signatures` 与自身 `signingInfo`（API 28+ 用 `apkContentsSigners`，多签名取交集），
+   不一致直接删文件并提示「非官方包」。没有这一步，更新通道等于给人送后门
+3. **失败静默**：检查更新失败（无网/被墙/Rate limit）绝不能弹窗打断，只在设置页显示上次检查时间
+
+**网络现实**：本机 `github.com` 不通、`api.github.com` 通（见 §18.1）。手机侧通常没问题，
+但「检查更新」仍要能优雅失败，不能卡住 UI。
+
+### 16.3 其他候选
 
 - APK 签名校验：启动时比对证书，非官方签名在首页显示「非官方修改版」横幅
 - 设置项导出/导入（JSON），方便换机
@@ -713,3 +738,76 @@ bash tools/audit-rotate-gates.sh   # 输出 PASS/FAIL，退出码非 0 表示有
 | 1.2.7 | **修严重 bug：关掉轮换总开关后壁纸仍在换**。门禁抽成 `RotateGate`，四条自动路径 + 服务生命周期全部收口 |
 
 详细过程见 [`CHANGELOG.md`](./CHANGELOG.md)。
+
+---
+
+## 18. 远程仓库与发布
+
+仓库：<https://github.com/litejokee/wallrotator>（公开）· 主分支 `main` · tag 与版本号同名（`v1.2.7`）
+
+### 18.1 本机网络的坑（先看这条，省半小时）
+
+2026-12 实测：本机 **`github.com` 的 443 直连与本地代理都不通**，`git push` / `clone` / `fetch`
+全部失败。但 API 域名正常：
+
+| 域名 | 状态 | 用途 |
+|---|---|---|
+| `api.github.com` | 通 | 建仓库、建 commit、建 release |
+| `uploads.github.com` | 通 | 上传 Release 附件 |
+| `objects.githubusercontent.com` | 通 | 下载附件 |
+| `github.com` | **不通** | git push / clone / fetch 全部失败 |
+
+试过但没用的：`curl --resolve` 钉 IP（`20.27.177.113` 偶尔成功、随即超时）、
+`ssh.github.com:443`、写 hosts 指向可用 IP（沙箱内没有管理员权限）、
+本地 CONNECT 代理转发（能通的时间窗口太短）。
+
+**结论：推送代码走 Git Data API，不用 `git push`。**
+
+### 18.2 推送代码：`tools/push-via-api.py`
+
+原理三步：① 一次请求建 tree（所有文件 base64 内嵌）② 建 commit（parent = 远端 `main`）
+③ 更新 ref。
+
+```bash
+export GH_TOKEN=ghp_xxx          # 只放环境变量，不要落盘
+python tools/push-via-api.py     # 默认仓库 litejokee/wallrotator
+```
+
+- 远端树与本地一致时**空转**，可以无脑重复执行
+- 提交信息取本地 `git log -1` 的标题
+- **限制**：远端只保留「快照式」提交，本地多条提交会被压成一条（单人项目够用）；
+  因此本地 git 与远端会分叉，别在本地 `git pull`（本来也拉不动）
+- **空仓库的坑**：`POST /git/trees` 在空仓库返回 `409 Git Repository is empty`，
+  必须先 `PUT /contents/<path>` 建第一个文件初始化，之后脚本才能用
+
+### 18.3 发 Release + 挂 APK
+
+```bash
+# 1) 建 release（tag 自动创建，指向 main）
+POST https://api.github.com/repos/litejokee/wallrotator/releases
+     {"tag_name":"v1.2.8","name":"...","body":"<markdown>","draft":false,"prerelease":false}
+
+# 2) 传附件（注意域名是 uploads，不是 api）
+POST https://uploads.github.com/repos/litejokee/wallrotator/releases/<id>/assets?name=wallrotator-1.2.8-release.apk
+     Content-Type: application/vnd.android.package-archive   body=APK 二进制
+```
+
+2MB 二进制用 `curl --data-binary @file` 也行，用 python `urllib` 更稳（避免 shell 处理）。
+Release 正文模板见 v1.2.7：问题 → 原因 → 修法 → 验证 → 安装说明，别整段贴 CHANGELOG。
+
+### 18.4 token 与安全
+
+- classic PAT，勾 `repo`，设过期时间，**用完即 revoke**
+- 只经环境变量传递；`.gitignore` 已排除 `keystore.properties`、`*.jks`、`local.properties`、`*.apk`
+- 签名口令不要写进任何随仓库分发的文件（历史版本出现过，已删）
+
+### 18.5 v1.2.7 首发实况（参考）
+
+| 项 | 值 |
+|---|---|
+| 仓库初始化 | `PUT contents/README.md` → commit `468a73a` |
+| 全量快照 | 51 文件 → commit `a260fce` |
+| Release | id `481604657`，tag `v1.2.7` |
+| APK | 2,117,183 bytes，sha256 `1e6a206afa154afe5405435b2a90b01260ace7056daa50e83b0d0209b7d9a089` |
+
+README 是逐条对着代码写的（设置页五个分组、权限表、构建步骤），改功能时记得同步它。
