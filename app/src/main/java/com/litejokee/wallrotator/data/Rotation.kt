@@ -36,21 +36,33 @@ object Rotation {
      * @param items 基准顺序的完整列表（按文件名排好，不能是网格里重排过的顺序）
      * @param watched 已轮过的 Uri
      * @param favorites 收藏的 Uri
+     * @param excluded 被排除的 Uri（永远不参与轮换；在 watched 之前过滤，不占进度）
+     * @param favoritesOnly 为 true 时只在收藏里选（收藏为空 → 无可选，返回 null）
      */
     fun decide(
         items: List<ImageItem>,
         watched: Set<String>,
         favorites: Set<String>,
-        orderMode: String
+        orderMode: String,
+        excluded: Set<String> = emptySet(),
+        favoritesOnly: Boolean = false
     ): Decision? {
         if (items.isEmpty()) return null
 
+        // 先去掉被排除的 / 非收藏的，得到「可选池」。
+        // 排除必须在这里而不是「事到临头跳过」：否则被排除的图永远进不了 watched，
+        // 会一直卡在池子头部被反复抽中。
+        val base = items.filter { item ->
+            item.uriString !in excluded && (!favoritesOnly || item.uriString in favorites)
+        }
+        if (base.isEmpty()) return null
+
         // watched 为空时省掉一次 1700+ 元素的过滤
-        var pool = if (watched.isEmpty()) items else items.filter { it.uriString !in watched }
+        var pool = if (watched.isEmpty()) base else base.filter { it.uriString !in watched }
         var reset = false
         if (pool.isEmpty()) {
             reset = true
-            pool = items
+            pool = base
         }
 
         val target = if (orderMode == Prefs.ORDER_RANDOM) {

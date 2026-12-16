@@ -3,8 +3,16 @@
 
 package com.litejokee.wallrotator.ui
 
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon as DrawableIcon
 import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,14 +23,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,7 +43,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -52,15 +67,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.litejokee.wallrotator.BuildConfig
 import com.litejokee.wallrotator.R
 import com.litejokee.wallrotator.data.Prefs
+import com.litejokee.wallrotator.quick.NextWallpaperTileService
+import com.litejokee.wallrotator.quick.RotationTileService
 import com.litejokee.wallrotator.util.ColorUtils
 
 /**
@@ -82,7 +103,8 @@ fun SettingsScreen(
     vm: MainViewModel,
     onBack: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
-    onRequestUsageAccess: () -> Unit
+    onRequestUsageAccess: () -> Unit,
+    onAddFolder: () -> Unit = {}
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val dark = isSystemInDarkTheme()
@@ -100,6 +122,25 @@ fun SettingsScreen(
     // 只有「真的查到了新版本」才弹框；查不到/没网/已最新都只在行里显示
     LaunchedEffect(updateUi) {
         if (updateUi is MainViewModel.UpdateUi.Found) showUpdateDialog = true
+    }
+
+    // ---- 备份：配置 JSON 导出/导入（文件位置用户自己挑） ----
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        uri?.let { vm.exportConfig(it) }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { vm.importConfig(it) }
+    }
+
+    // ---- 锁屏壁纸选择器 ----
+    val allImages by vm.images.collectAsStateWithLifecycle()
+    var showLockPicker by remember { mutableStateOf(false) }
+    val lockName = remember(state.lockUri, allImages) {
+        state.lockUri?.let { lockUriToName(it, allImages) }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -131,11 +172,11 @@ fun SettingsScreen(
                             .clickable(onClick = onBack),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = textColor)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, I18n.t("返回"), tint = textColor)
                     }
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        "设置",
+                        I18n.t("设置"),
                         fontSize = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = textColor
@@ -151,11 +192,58 @@ fun SettingsScreen(
                 ) {
                     Spacer(Modifier.height(2.dp))
 
+                    // ================= 0. 图源（多文件夹） =================
+                    GlassGroup(title = I18n.t("图源"), dark = dark) {
+                        state.folderUris.forEachIndexed { idx, uri ->
+                            if (idx > 0) RowDivider(dark)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = folderLabel(uri),
+                                    fontSize = 15.sp,
+                                    color = textColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { vm.removeFolder(uri) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        I18n.t("移除"),
+                                        Modifier.size(17.dp),
+                                        tint = textColor.copy(alpha = 0.45f)
+                                    )
+                                }
+                            }
+                        }
+                        if (state.folderUris.isNotEmpty()) RowDivider(dark)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onAddFolder)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = accent.base)
+                            Spacer(Modifier.width(7.dp))
+                            Text(I18n.t("添加文件夹"), fontSize = 14.sp, color = accent.base)
+                        }
+                    }
+
                     // ================= 1. 轮换 =================
-                    GlassGroup(title = "轮换", dark = dark) {
+                    GlassGroup(title = I18n.t("轮换"), dark = dark) {
                         SettingRow(
                             dark = dark,
-                            title = "定时间隔",
+                            title = I18n.t("定时间隔"),
                             hint = formatInterval(state.intervalSeconds),
                             trailing = {
                                 OutlinedTextField(
@@ -167,7 +255,7 @@ fun SettingsScreen(
                                     modifier = Modifier.width(104.dp),
                                     singleLine = true,
                                     suffix = {
-                                        Text("秒", fontSize = 12.sp, color = textColor.copy(alpha = 0.55f))
+                                        Text(I18n.t("秒"), fontSize = 12.sp, color = textColor.copy(alpha = 0.55f))
                                     },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     shape = RoundedCornerShape(12.dp),
@@ -189,21 +277,21 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("轮换顺序", fontSize = 15.sp, color = textColor)
+                            Text(I18n.t("轮换顺序"), fontSize = 15.sp, color = textColor)
                             Spacer(Modifier.weight(1f))
                             Row(
                                 modifier = Modifier.width(180.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 SegmentChip(
-                                    label = "顺序",
+                                    label = I18n.t("顺序"),
                                     selected = !state.isRandom,
                                     dark = dark,
                                     modifier = Modifier.weight(1f),
                                     onClick = { vm.setOrderMode(Prefs.ORDER_SEQUENTIAL) }
                                 )
                                 SegmentChip(
-                                    label = "随机",
+                                    label = I18n.t("随机"),
                                     selected = state.isRandom,
                                     dark = dark,
                                     modifier = Modifier.weight(1f),
@@ -213,7 +301,7 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         HintText(
-                            if (state.isRandom) "随机抽取，收藏权重 ×3" else "按文件名依次轮换",
+                            if (state.isRandom) I18n.t("随机抽取，收藏权重 ×3") else I18n.t("按文件名依次轮换"),
                             dark
                         )
 
@@ -221,7 +309,7 @@ fun SettingsScreen(
 
                         SwitchRow(
                             dark = dark,
-                            title = "更换桌面壁纸",
+                            title = I18n.t("更换桌面壁纸"),
                             checked = state.changeHome,
                             onCheckedChange = { vm.setChangeHome(it) }
                         )
@@ -230,9 +318,49 @@ fun SettingsScreen(
 
                         SwitchRow(
                             dark = dark,
-                            title = "更换锁屏壁纸",
+                            title = I18n.t("更换锁屏壁纸"),
                             checked = state.changeLock,
                             onCheckedChange = { vm.setChangeLock(it) }
+                        )
+
+                        RowDivider(dark)
+
+                        // 锁屏单独一张：点开选图；轮换只改桌面，不动它
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showLockPicker = true }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(I18n.t("锁屏壁纸"), fontSize = 15.sp, color = textColor)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = if (state.lockUri == null) I18n.t("跟随桌面")
+                                else (lockName ?: I18n.t("单独选一张")),
+                                fontSize = 13.sp,
+                                color = if (state.lockUri == null) textColor.copy(alpha = 0.45f) else accent.base,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                null,
+                                Modifier.size(18.dp),
+                                tint = textColor.copy(alpha = 0.35f)
+                            )
+                        }
+
+                        RowDivider(dark)
+
+                        SwitchRow(
+                            dark = dark,
+                            title = I18n.t("仅轮换收藏"),
+                            checked = state.favoritesOnly,
+                            onCheckedChange = { vm.setFavoritesOnly(it) }
                         )
 
                         RowDivider(dark)
@@ -243,21 +371,21 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (state.imageCount == 0) "还没有图片"
-                                    else "还剩 ${state.unwatchedCount} 张没轮到",
+                                    text = if (state.imageCount == 0) I18n.t("还没有图片")
+                                    else I18n.t("还剩 %s 张没轮到", state.unwatchedCount),
                                     fontSize = 15.sp,
                                     color = textColor
                                 )
                                 Text(
                                     text = if (state.favoriteCount > 0)
-                                        "已轮过 ${state.watchedCount} / 共 ${state.imageCount} · 收藏 ${state.favoriteCount}"
-                                    else "已轮过 ${state.watchedCount} / 共 ${state.imageCount}",
+                                        I18n.t("已轮过 %s / 共 %s · 收藏 %s", state.watchedCount, state.imageCount, state.favoriteCount)
+                                    else I18n.t("已轮过 %s / 共 %s", state.watchedCount, state.imageCount),
                                     fontSize = 11.sp,
                                     color = textColor.copy(alpha = 0.45f)
                                 )
                             }
                             Text(
-                                text = "重置",
+                                text = I18n.t("重置"),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = if (state.watchedCount > 0) accent.base
@@ -275,10 +403,10 @@ fun SettingsScreen(
                     }
 
                     // ================= 2. 触发 =================
-                    GlassGroup(title = "触发", dark = dark) {
+                    GlassGroup(title = I18n.t("触发"), dark = dark) {
                         SwitchRow(
                             dark = dark,
-                            title = "解锁时切换",
+                            title = I18n.t("解锁时切换"),
                             checked = state.unlockTrigger,
                             onCheckedChange = { vm.setUnlockTrigger(it) }
                         )
@@ -287,21 +415,21 @@ fun SettingsScreen(
 
                         SwitchRow(
                             dark = dark,
-                            title = "亮屏时切换",
+                            title = I18n.t("亮屏时切换"),
                             checked = state.screenOnTrigger,
                             onCheckedChange = { vm.setScreenOnTrigger(it) }
                         )
 
                         if (state.screenOnTrigger) {
                             Spacer(Modifier.height(6.dp))
-                            HintText("亮屏触发需要常驻一条静默通知", dark)
+                            HintText(I18n.t("亮屏触发需要常驻一条静默通知"), dark)
                         }
 
                         if (state.unlockTrigger || state.screenOnTrigger) {
                             RowDivider(dark)
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("切换延迟", fontSize = 15.sp, color = textColor)
+                                Text(I18n.t("切换延迟"), fontSize = 15.sp, color = textColor)
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     "${state.unlockDelayMs} ms",
@@ -319,14 +447,14 @@ fun SettingsScreen(
                                     activeTrackColor = accent.base
                                 )
                             )
-                            HintText("0 = 立即切换，卡顿时调大", dark)
+                            HintText(I18n.t("0 = 立即切换，卡顿时调大"), dark)
                         }
 
                         RowDivider(dark)
 
                         SwitchRow(
                             dark = dark,
-                            title = "仅桌面时切换",
+                            title = I18n.t("仅桌面时切换"),
                             checked = state.foregroundOnly,
                             onCheckedChange = { vm.setForegroundOnly(it) }
                         )
@@ -343,7 +471,7 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "去授予「使用情况访问」",
+                                    I18n.t("去授予「使用情况访问」"),
                                     fontSize = 12.sp,
                                     color = accent.base,
                                     fontWeight = FontWeight.Medium
@@ -359,14 +487,14 @@ fun SettingsScreen(
                     }
 
                     // ================= 3. 外观 =================
-                    GlassGroup(title = "外观", dark = dark) {
+                    GlassGroup(title = I18n.t("外观"), dark = dark) {
                         ThemeSection(vm = vm, state = state, dark = dark)
 
                         RowDivider(dark)
 
                         SwitchRow(
                             dark = dark,
-                            title = "背景跟随壁纸",
+                            title = I18n.t("背景跟随壁纸"),
                             checked = state.useWallpaperBg,
                             onCheckedChange = { vm.setUseWallpaperBg(it) }
                         )
@@ -375,7 +503,7 @@ fun SettingsScreen(
                             RowDivider(dark)
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("背景虚化", fontSize = 15.sp, color = textColor)
+                                Text(I18n.t("背景虚化"), fontSize = 15.sp, color = textColor)
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     "${state.bgOpacity}%",
@@ -396,7 +524,7 @@ fun SettingsScreen(
                     }
 
                     // ================= 4. 后台 =================
-                    GlassGroup(title = "后台", dark = dark) {
+                    GlassGroup(title = I18n.t("后台"), dark = dark) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -413,13 +541,13 @@ fun SettingsScreen(
                             Spacer(Modifier.width(9.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (state.batteryExempt) "已豁免电池优化" else "未豁免电池优化",
+                                    if (state.batteryExempt) I18n.t("已豁免电池优化") else I18n.t("未豁免电池优化"),
                                     fontSize = 15.sp,
                                     color = textColor
                                 )
                                 if (!state.batteryExempt) {
                                     Text(
-                                        "不豁免的话锁屏后会被系统冻结",
+                                        I18n.t("不豁免的话锁屏后会被系统冻结"),
                                         fontSize = 11.sp,
                                         color = textColor.copy(alpha = 0.45f)
                                     )
@@ -438,7 +566,7 @@ fun SettingsScreen(
                                         .padding(horizontal = 14.dp, vertical = 8.dp)
                                 ) {
                                     Text(
-                                        "去豁免",
+                                        I18n.t("去豁免"),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color.White
@@ -449,20 +577,75 @@ fun SettingsScreen(
 
                         RowDivider(dark)
 
-                        Text("自启动", fontSize = 15.sp, color = textColor)
+                        Text(I18n.t("自启动"), fontSize = 15.sp, color = textColor)
                         Spacer(Modifier.height(6.dp))
                         HintText(
-                            "小米 / HyperOS：应用管理 → 壁纸轮换 → 省电策略「无限制」、自启动「允许」",
+                            I18n.t("小米 / HyperOS：应用管理 → 壁纸轮换 → 省电策略「无限制」、自启动「允许」"),
                             dark
                         )
                         Spacer(Modifier.height(2.dp))
-                        HintText("系统限制，只能手动设一次", dark)
+                        HintText(I18n.t("系统限制，只能手动设一次"), dark)
+
+                        RowDivider(dark)
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { addQuickSettingsTiles(context) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(I18n.t("快捷设置磁贴"), fontSize = 15.sp, color = textColor)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                I18n.t("添加到快捷设置"),
+                                fontSize = 13.sp,
+                                color = accent.base
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                null,
+                                Modifier.size(18.dp),
+                                tint = accent.base.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+
+                    // ================= 备份 =================
+                    GlassGroup(title = I18n.t("备份"), dark = dark) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    exportLauncher.launch("wallrotator-backup-${BuildConfig.VERSION_NAME}.json")
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(I18n.t("导出配置"), fontSize = 15.sp, color = textColor)
+                        }
+                        RowDivider(dark)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    importLauncher.launch(arrayOf("application/json", "*/*"))
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(I18n.t("导入配置"), fontSize = 15.sp, color = textColor)
+                        }
                     }
 
                     // ================= 5. 关于 =================
-                    GlassGroup(title = "关于", dark = dark) {
+                    GlassGroup(title = I18n.t("关于"), dark = dark) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("壁纸轮换", fontSize = 15.sp, color = textColor)
+                            Text(I18n.t("壁纸轮换"), fontSize = 15.sp, color = textColor)
                             Spacer(Modifier.weight(1f))
                             Text(
                                 "v${BuildConfig.VERSION_NAME}",
@@ -498,7 +681,7 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("开发者", fontSize = 15.sp, color = textColor)
+                            Text(I18n.t("开发者"), fontSize = 15.sp, color = textColor)
                             Spacer(Modifier.weight(1f))
                             Row(
                                 modifier = Modifier
@@ -536,8 +719,8 @@ fun SettingsScreen(
                         RowDivider(dark)
 
                         HintText(
-                            "后缀改成 .wpr / .prv / .sec / .wprimg 后，" +
-                                "图库和其他应用都读不到，只有本应用能读。",
+                            I18n.t("后缀改成 .wpr / .prv / .sec / .wprimg 后，" +
+                                "图库和其他应用都读不到，只有本应用能读。"),
                             dark
                         )
                     }
@@ -562,7 +745,7 @@ fun SettingsScreen(
                 textContentColor = textColor.copy(alpha = 0.8f),
                 title = {
                     Text(
-                        "发现新版本 v${info.versionName}",
+                        I18n.t("发现新版本 v%s", info.versionName),
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -583,7 +766,7 @@ fun SettingsScreen(
                         showUpdateDialog = false
                         vm.downloadAndInstall()
                     }) {
-                        Text("下载并安装", color = accent.base, fontWeight = FontWeight.Medium)
+                        Text(I18n.t("下载并安装"), color = accent.base, fontWeight = FontWeight.Medium)
                     }
                 },
                 dismissButton = {
@@ -591,10 +774,135 @@ fun SettingsScreen(
                         showUpdateDialog = false
                         vm.dismissUpdate()
                     }) {
-                        Text("以后再说", color = textColor.copy(alpha = 0.6f))
+                        Text(I18n.t("以后再说"), color = textColor.copy(alpha = 0.6f))
                     }
                 }
             )
+        }
+
+        // 锁屏壁纸选择：跟随桌面 / 从图库里挑一张
+        if (showLockPicker) {
+            AlertDialog(
+                onDismissRequest = { showLockPicker = false },
+                containerColor = if (dark) Color(0xFF171A21) else Color(0xFFF7F8FB),
+                titleContentColor = textColor,
+                title = {
+                    Text(
+                        I18n.t("选择锁屏壁纸"),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                text = {
+                    Column {
+                        Text(
+                            I18n.t("跟随桌面"),
+                            fontSize = 13.sp,
+                            color = if (state.lockUri == null) accent.base else textColor.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    vm.setLockImage(null)
+                                    showLockPicker = false
+                                }
+                                .padding(vertical = 6.dp)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 420.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(allImages, key = { it.uriString }) { item ->
+                                val selected = item.uriString == state.lockUri
+                                val shape = RoundedCornerShape(10.dp)
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(item.uri)
+                                        .size(300)
+                                        .build(),
+                                    contentDescription = item.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .aspectRatio(0.62f)
+                                        .clip(shape)
+                                        .border(
+                                            if (selected) BorderStroke(2.dp, accent.base)
+                                            else Glass.border(dark),
+                                            shape
+                                        )
+                                        .clickable {
+                                            vm.setLockImage(item)
+                                            showLockPicker = false
+                                        }
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showLockPicker = false }) {
+                        Text(I18n.t("关闭"), color = textColor.copy(alpha = 0.7f))
+                    }
+                }
+            )
+        }
+    }
+}
+
+/** SAF 目录 Uri → 给人看的文件夹名 */
+private fun folderLabel(uri: String): String {
+    val decoded = Uri.decode(uri)
+    val tail = decoded.substringAfterLast('/').ifEmpty { decoded }
+    return if (tail.endsWith(":")) tail.dropLast(1).ifEmpty { tail } else tail
+}
+
+private fun lockUriToName(uri: String, images: List<com.litejokee.wallrotator.data.ImageItem>): String? =
+    images.firstOrNull { it.uriString == uri }?.name ?: docFileName(uri)
+
+private fun docFileName(uri: String): String {
+    val decoded = Uri.decode(uri)
+    return decoded.substringAfterLast('/').ifEmpty { decoded }.substringAfterLast(':')
+        .ifEmpty { decoded.substringAfterLast('/') }
+}
+
+/**
+ * 把两个磁贴添加到快捷设置（Android 13+ 官方接口，会弹系统确认）。
+ * 低版本没有这个接口，只能提示用户去通知栏编辑里手动加。
+ */
+private fun addQuickSettingsTiles(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+        Toast.makeText(context, I18n.t("请在通知栏编辑里手动添加磁贴"), Toast.LENGTH_LONG).show()
+        return
+    }
+    val sbm = context.getSystemService(StatusBarManager::class.java)
+    if (sbm == null) {
+        Toast.makeText(context, I18n.t("请在通知栏编辑里手动添加磁贴"), Toast.LENGTH_LONG).show()
+        return
+    }
+    val icon = DrawableIcon.createWithResource(context, R.drawable.ic_launcher_foreground)
+    sbm.requestAddTileService(
+        ComponentName(context, RotationTileService::class.java),
+        context.getString(R.string.tile_rotation),
+        icon,
+        context.mainExecutor
+    ) { _ ->
+        sbm.requestAddTileService(
+            ComponentName(context, NextWallpaperTileService::class.java),
+            context.getString(R.string.tile_next),
+            icon,
+            context.mainExecutor
+        ) { result ->
+            val ok = result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ||
+                result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED
+            Toast.makeText(
+                context,
+                I18n.t(if (ok) "磁贴已添加" else "请在通知栏编辑里手动添加磁贴"),
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 }
@@ -615,33 +923,33 @@ private fun UpdateRow(
     when (update) {
         is MainViewModel.UpdateUi.Found -> {
             clickable = true
-            hint = "v${update.info.versionName} 可更新"
+            hint = I18n.t("v%s 可更新", update.info.versionName)
             highlight = true
         }
         is MainViewModel.UpdateUi.Downloading -> {
             clickable = false
-            hint = "下载中 ${update.percent}%"
+            hint = I18n.t("下载中 %s%%", update.percent)
             highlight = true
         }
         is MainViewModel.UpdateUi.NeedPermission -> {
             clickable = true
             // 不解释"要去系统里允许安装"——点一下就知道了，解决不了的人也走不到这里
-            hint = "点击安装"
+            hint = I18n.t("点击安装")
             highlight = true
         }
         MainViewModel.UpdateUi.Checking -> {
             clickable = false
-            hint = "检查中…"
+            hint = I18n.t("检查中…")
             highlight = false
         }
         MainViewModel.UpdateUi.Latest -> {
             clickable = true
-            hint = "已是最新"
+            hint = I18n.t("已是最新")
             highlight = false
         }
         MainViewModel.UpdateUi.Failed -> {
             clickable = true
-            hint = "检查失败，点此重试"
+            hint = I18n.t("检查失败，点此重试")
             highlight = false
         }
         MainViewModel.UpdateUi.Idle -> {
@@ -658,7 +966,7 @@ private fun UpdateRow(
             .clickable(enabled = clickable, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("检查更新", fontSize = 15.sp, color = textColor)
+        Text(I18n.t("检查更新"), fontSize = 15.sp, color = textColor)
         Spacer(Modifier.weight(1f))
         Text(
             hint,
@@ -678,14 +986,14 @@ private fun UpdateRow(
 
 /** 把时间戳说成人话，避免用户对着 "1734260000000" 发呆 */
 private fun relativeCheckTime(ms: Long): String {
-    if (ms <= 0L) return "点此检查"
+    if (ms <= 0L) return I18n.t("点此检查")
     val diff = System.currentTimeMillis() - ms
     return when {
-        diff < 0 -> "点此检查"
-        diff < 60_000L -> "刚刚检查过"
-        diff < 3_600_000L -> "${diff / 60_000L} 分钟前检查过"
-        diff < 86_400_000L -> "${diff / 3_600_000L} 小时前检查过"
-        else -> "${diff / 86_400_000L} 天前检查过"
+        diff < 0 -> I18n.t("点此检查")
+        diff < 60_000L -> I18n.t("刚刚检查过")
+        diff < 3_600_000L -> I18n.t("%s 分钟前检查过", diff / 60_000L)
+        diff < 86_400_000L -> I18n.t("%s 小时前检查过", diff / 3_600_000L)
+        else -> I18n.t("%s 天前检查过", diff / 86_400_000L)
     }
 }
 
@@ -708,21 +1016,21 @@ private fun ThemeSection(vm: MainViewModel, state: UiState, dark: Boolean) {
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("主题配色", fontSize = 15.sp, color = textColor)
+        Text(I18n.t("主题配色"), fontSize = 15.sp, color = textColor)
         Spacer(Modifier.weight(1f))
         Row(
             modifier = Modifier.width(180.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             SegmentChip(
-                label = "手动",
+                label = I18n.t("手动"),
                 selected = !state.followsWallpaper,
                 dark = dark,
                 modifier = Modifier.weight(1f),
                 onClick = { vm.setThemeMode(Prefs.THEME_MANUAL) }
             )
             SegmentChip(
-                label = "跟随壁纸",
+                label = I18n.t("跟随壁纸"),
                 selected = state.followsWallpaper,
                 dark = dark,
                 modifier = Modifier.weight(1f),
@@ -768,7 +1076,7 @@ private fun ThemeSection(vm: MainViewModel, state: UiState, dark: Boolean) {
         Spacer(Modifier.height(14.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("色相", fontSize = 13.sp, color = textColor.copy(alpha = 0.7f))
+            Text(I18n.t("色相"), fontSize = 13.sp, color = textColor.copy(alpha = 0.7f))
             Spacer(Modifier.weight(1f))
             Text("${hue.toInt()}°", fontSize = 12.sp, color = textColor.copy(alpha = 0.45f))
         }
@@ -786,7 +1094,7 @@ private fun ThemeSection(vm: MainViewModel, state: UiState, dark: Boolean) {
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("饱和度", fontSize = 13.sp, color = textColor.copy(alpha = 0.7f))
+            Text(I18n.t("饱和度"), fontSize = 13.sp, color = textColor.copy(alpha = 0.7f))
             Spacer(Modifier.weight(1f))
             Text("${(sat * 100).toInt()}%", fontSize = 12.sp, color = textColor.copy(alpha = 0.45f))
         }
@@ -812,13 +1120,13 @@ private fun ThemeSection(vm: MainViewModel, state: UiState, dark: Boolean) {
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                "取当前壁纸的主色",
+                I18n.t("取当前壁纸的主色"),
                 fontSize = 13.sp,
                 color = textColor.copy(alpha = 0.7f)
             )
         }
         Spacer(Modifier.height(8.dp))
-        HintText("换壁纸时取一次，最多 5 分钟一次；失败保持原色", dark)
+        HintText(I18n.t("换壁纸时取一次，最多 5 分钟一次；失败保持原色"), dark)
     }
 }
 

@@ -36,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.litejokee.wallrotator.ui.Accent
+import com.litejokee.wallrotator.ui.I18n
 import com.litejokee.wallrotator.ui.LocalAccent
 import com.litejokee.wallrotator.ui.MainScreen
 import com.litejokee.wallrotator.ui.MainViewModel
@@ -106,12 +107,12 @@ private fun AppRoot(vm: MainViewModel) {
         AlertDialog(
             onDismissRequest = { vm.clearThemeFail() },
             title = {
-                Text("主题色提取失败", fontWeight = FontWeight.SemiBold)
+                Text(I18n.t("主题色提取失败"), fontWeight = FontWeight.SemiBold)
             },
             text = { Text(themeFail!!, fontSize = 13.sp, lineHeight = 20.sp) },
             confirmButton = {
                 TextButton(onClick = { vm.clearThemeFail() }) {
-                    Text("知道了", color = LocalAccent.current.base)
+                    Text(I18n.t("知道了"), color = LocalAccent.current.base)
                 }
             },
             containerColor = if (darkTheme) Color(0xFF1B1F2A) else Color(0xFFF7F8FC),
@@ -132,6 +133,19 @@ private fun AppRoot(vm: MainViewModel) {
                 .contentResolver
                 .takePersistableUriPermission(it, flags)
             vm.onFolderSelected(it)
+        }
+    }
+
+    // 设置「图源」里「添加文件夹」：追加而不是替换
+    val addFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        uri?.let {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            vm.getApplication<android.app.Application>()
+                .contentResolver
+                .takePersistableUriPermission(it, flags)
+            vm.addFolder(it)
         }
     }
 
@@ -240,7 +254,8 @@ private fun AppRoot(vm: MainViewModel) {
                     runCatching {
                         usageAccessLauncher.launch(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                     }
-                }
+                },
+                onAddFolder = { addFolderPicker.launch(null) }
             )
         }
     }

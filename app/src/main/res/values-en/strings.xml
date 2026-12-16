@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wall Rotator</string>
+    <string name="app_copyright">© 2026 litejokee</string>
+    <string name="app_copyright_notice">Original work. Keep this credit when redistributing.</string>
+
+    <string name="tile_rotation">Wall Rotator</string>
+    <string name="tile_on">Rotating</string>
+    <string name="tile_off">Stopped</string>
+    <string name="tile_next">Next wallpaper</string>
+    <string name="tile_switched">Wallpaper changed</string>
+    <string name="tile_switch_failed">Failed to switch</string>
+</resources>

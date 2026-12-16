@@ -130,6 +130,36 @@
         </service>
 
         <!--
+          快捷设置磁贴 1：轮换总开关（可切换状态）。
+          TOGGLEABLE_TILE 让系统知道它是开关型磁贴，会显示在开关区。
+        -->
+        <service
+            android:name=".quick.RotationTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_foreground"
+            android:label="@string/tile_rotation"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- 快捷设置磁贴 2：立即换一张 -->
+        <service
+            android:name=".quick.NextWallpaperTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_foreground"
+            android:label="@string/tile_next"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!--
           内置更新：把 cache/update 下的 APK 以 content:// 交给系统安装器。
           Android 7+ 禁止用 file:// 传包，必须走 FileProvider。
         -->

@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.litejokee.wallrotator.data.FolderScanner
+import com.litejokee.wallrotator.data.ImageItem
 import com.litejokee.wallrotator.data.Prefs
 import com.litejokee.wallrotator.data.RotateGate
 import com.litejokee.wallrotator.data.Rotation
@@ -56,13 +57,19 @@ object RotateEngine {
      *                因为解锁、亮屏、点「立即换一张」都是用户当场要结果的动作。
      * @return true = 成功设上壁纸
      */
-    suspend fun rotate(context: Context, force: Boolean, byTimer: Boolean = false): Boolean {
+    suspend fun rotate(
+        context: Context,
+        force: Boolean,
+        byTimer: Boolean = false,
+        /** true = 用户主动动作（磁贴「换一张」）。门禁仍看文件夹/目标，但不看总开关 */
+        manual: Boolean = false
+    ): Boolean {
         if (!mutex.tryLock()) {
             Log.d(TAG, "已有一次切换在执行，丢弃本次触发")
             return false
         }
         try {
-            return rotateInternal(context, force, byTimer)
+            return rotateInternal(context, force, byTimer, manual)
         } finally {
             mutex.unlock()
         }
@@ -71,7 +78,8 @@ object RotateEngine {
     private suspend fun rotateInternal(
         context: Context,
         force: Boolean,
-        byTimer: Boolean
+        byTimer: Boolean,
+        manual: Boolean
     ): Boolean {
         val prefs = Prefs(context)
 
@@ -86,11 +94,26 @@ object RotateEngine {
         // 【为什么必须放在引擎里】换壁纸有四条自动路径：定时（Worker）、解锁、
         // 亮屏、以及回桌面/亮屏后的补偿。只要有一条漏检，用户就会遇到
         // 「关了开关壁纸还在换」。门禁放在唯一入口，新增触发方式自动受约束。
-        val folderUriStr = snap[Prefs.FOLDER_URI]
+        val folderUris = Prefs.folderUrisOf(snap)
         val changeHome = snap[Prefs.CHANGE_HOME] ?: true
-        val changeLock = snap[Prefs.CHANGE_LOCK] ?: true
+        val lockUri = snap[Prefs.LOCK_URI]
+        // 「锁屏单独一张」生效时，锁屏不归轮换管——否则每换一次桌面就把用户选的锁屏冲掉。
+        // 门禁看到的 also 就是「实际要写的目标」，避免「只开了锁屏」时白转一圈。
+        val changeLock = (snap[Prefs.CHANGE_LOCK] ?: true) && lockUri.isNullOrEmpty()
 
-        when (RotateGate.check(snap[Prefs.ENABLED], changeHome, changeLock, folderUriStr)) {
+        // 自动路径走完整门禁（含总开关）；用户主动（manual）只挡「没图源 / 没有写入目标」，
+        // 和首页「立即换一张」一样，总开关关着也能用。
+        val skip = if (manual) {
+            when {
+                folderUris.isEmpty() -> RotateGate.Skip.NO_FOLDER
+                !changeHome && !changeLock -> RotateGate.Skip.NO_TARGET
+                else -> null
+            }
+        } else {
+            RotateGate.check(snap[Prefs.ENABLED], changeHome, changeLock, folderUris.firstOrNull())
+        }
+
+        when (skip) {
             RotateGate.Skip.DISABLED -> {
                 Log.d(TAG, "轮换总开关已关闭，跳过（byTimer=$byTimer）")
                 return false
@@ -168,22 +191,37 @@ object RotateEngine {
         if (snap[Prefs.PENDING_ROTATION] == true) prefs.setPendingRotation(false)
 
 
-        val folderUri = Uri.parse(folderUriStr)
         val extensions = snap[Prefs.EXTENSIONS] ?: Prefs.DEFAULT_EXTENSIONS
 
         val scanner = FolderScanner(context.contentResolver)
-        // 按文件名排序 = 顺序轮换的基准顺序，必须和 UI 里扫描时一致
-        val items = scanner.scan(folderUri, extensions).sortedBy { it.name }
+        // 多个图源合并成一个池子（按 Uri 去重），再按文件名排序 —— 顺序轮换的基准顺序，
+        // 必须和 UI 里扫描时一致。
+        val seen = HashSet<String>()
+        val items = ArrayList<ImageItem>()
+        for (fu in folderUris) {
+            val one = try {
+                scanner.scan(Uri.parse(fu), extensions)
+            } catch (e: Exception) {
+                Log.w(TAG, "扫描图源失败，跳过: $fu", e)
+                emptyList()
+            }
+            for (it in one) if (seen.add(it.uriString)) items.add(it)
+        }
+        items.sortBy { it.name }
         if (items.isEmpty()) {
-            Log.e(TAG, "扫描结果为空！folderUri=$folderUriStr")
+            Log.e(TAG, "扫描结果为空！folders=$folderUris")
             return false
         }
 
         val orderMode = snap[Prefs.ORDER_MODE] ?: Prefs.DEFAULT_ORDER_MODE
         val watched = snap[Prefs.WATCHED_URIS] ?: emptySet()
         val favorites = snap[Prefs.FAVORITE_URIS] ?: emptySet()
+        val excluded = snap[Prefs.EXCLUDED_URIS] ?: emptySet()
+        val favoritesOnly = snap[Prefs.FAVORITES_ONLY] ?: false
 
-        val decision = Rotation.decide(items, watched, favorites, orderMode)
+        val decision = Rotation.decide(
+            items, watched, favorites, orderMode, excluded, favoritesOnly
+        )
         if (decision == null) {
             Log.e(TAG, "没有可选的图片")
             return false
@@ -210,6 +248,7 @@ object RotateEngine {
         if (ok) {
             prefs.setCurrentImageUri(target.uriString)
             prefs.setLastSwitchTime(System.currentTimeMillis())
+            prefs.pushHistory(target.uriString)
             Log.i(TAG, "切换成功[$orderMode]: ${target.displayName}，剩余未轮 $remaining 张")
         } else {
             Log.w(TAG, "切换失败，已跳过: ${target.displayName}")

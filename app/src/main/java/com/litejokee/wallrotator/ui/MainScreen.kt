@@ -39,6 +39,9 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -153,6 +156,7 @@ fun MainScreen(
     val images by vm.orderedImages.collectAsStateWithLifecycle()
     val watched by vm.watchedUris.collectAsStateWithLifecycle()
     val favorites by vm.favoriteUris.collectAsStateWithLifecycle()
+    val excluded by vm.excludedUris.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val pulse by vm.switchPulse.collectAsStateWithLifecycle()
@@ -241,7 +245,7 @@ fun MainScreen(
                     intervalSeconds = state.intervalSeconds,
                     isRandom = state.isRandom,
                     currentPosition = currentPosition,
-                    hasFolder = state.folderUri != null,
+                    hasFolder = state.hasFolder,
                     onToggle = { vm.setEnabled(it) }
                 )
 
@@ -249,11 +253,13 @@ fun MainScreen(
 
                 ActionBar(
                     dark = dark,
-                    hasFolder = state.folderUri != null,
+                    hasFolder = state.hasFolder,
                     canSwitch = state.imageCount > 0,
+                    canRevert = state.canRevert,
                     maxIndex = images.size,
                     onPickFolder = onPickFolder,
                     onSwitchNow = { vm.switchNow() },
+                    onRevert = { vm.revertPrevious() },
                     onJump = { n -> images.getOrNull(n - 1)?.let { vm.setWallpaper(it) } }
                 )
 
@@ -262,7 +268,7 @@ fun MainScreen(
                 if (images.isEmpty()) {
                     EmptyHint(
                         dark = dark,
-                        hasFolder = state.folderUri != null,
+                        hasFolder = state.hasFolder,
                         scanning = scanning,
                         onPickFolder = onPickFolder
                     )
@@ -286,6 +292,7 @@ fun MainScreen(
                                     isCurrent = item.uriString == state.currentImageUri,
                                     isFavorite = item.uriString in favorites,
                                     isWatched = item.uriString in watched,
+                                    isExcluded = item.uriString in excluded,
                                     dark = dark,
                                     accent = accent,
                                     // 轮换把刚用过的那张沉到底时，整格平滑滑过去，
@@ -350,6 +357,8 @@ fun MainScreen(
                 },
                 onSetWallpaper = { item -> vm.setWallpaper(item) },
                 onToggleFavorite = { vm.toggleFavorite(it) },
+                excluded = excluded,
+                onToggleExclude = { vm.toggleExcluded(it) },
                 onNeedMore = { vm.loadAllForPreview() }
             )
         }
@@ -373,13 +382,13 @@ private fun TopBar(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "壁纸轮换",
+                text = I18n.t("壁纸轮换"),
                 fontSize = 26.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (dark) Color.White else Color(0xFF10131A)
             )
             Text(
-                text = "私密 · 本地 · 不上传",
+                text = I18n.t("私密 · 本地 · 不上传"),
                 fontSize = 12.sp,
                 color = if (dark) Color.White.copy(alpha = 0.55f) else Color(0xFF10131A).copy(alpha = 0.5f)
             )
@@ -393,12 +402,12 @@ private fun TopBar(
                     color = if (dark) Color.White else Color(0xFF10131A)
                 )
             } else {
-                Icon(Icons.Default.Refresh, "刷新", tint = if (dark) Color.White else Color(0xFF10131A))
+                Icon(Icons.Default.Refresh, I18n.t("刷新"), tint = if (dark) Color.White else Color(0xFF10131A))
             }
         }
         Spacer(Modifier.width(10.dp))
         GlassIconButton(dark = dark, onClick = onOpenSettings) {
-            Icon(Icons.Default.Settings, "设置", tint = if (dark) Color.White else Color(0xFF10131A))
+            Icon(Icons.Default.Settings, I18n.t("设置"), tint = if (dark) Color.White else Color(0xFF10131A))
         }
     }
 }
@@ -451,7 +460,7 @@ private fun StatusCard(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (enabled) "轮换进行中" else "轮换已停止",
+                    text = if (enabled) I18n.t("轮换进行中") else I18n.t("轮换已停止"),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (dark) Color.White else Color(0xFF10131A)
@@ -459,10 +468,14 @@ private fun StatusCard(
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = when {
-                        !hasFolder -> "尚未选择图片文件夹"
-                        imageCount == 0 -> "文件夹里没有可用图片"
-                        else -> "共 $imageCount 张 · 每 ${formatInterval(intervalSeconds)} · " +
-                            (if (isRandom) "随机" else "顺序")
+                        !hasFolder -> I18n.t("尚未选择图片文件夹")
+                        imageCount == 0 -> I18n.t("文件夹里没有可用图片")
+                        else -> I18n.t(
+                            "共 %s 张 · 每 %s · %s",
+                            imageCount,
+                            formatInterval(intervalSeconds),
+                            if (isRandom) I18n.t("随机") else I18n.t("顺序")
+                        )
                     },
                     fontSize = 12.sp,
                     color = if (dark) Color.White.copy(alpha = 0.6f) else Color(0xFF10131A).copy(alpha = 0.55f)
@@ -472,7 +485,7 @@ private fun StatusCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 还剩多少没轮到 —— 用户最想看到的数字
                         Text(
-                            text = if (unwatchedCount > 0) "还剩 $unwatchedCount 张未轮到" else "全部轮过了",
+                            text = if (unwatchedCount > 0) I18n.t("还剩 %s 张未轮到", unwatchedCount) else I18n.t("全部轮过了"),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = accent.base.copy(alpha = 0.9f)
@@ -496,7 +509,7 @@ private fun StatusCard(
                     if (currentPosition >= 0) {
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "当前列表第 ${currentPosition + 1} 张",
+                            text = I18n.t("当前列表第 %s 张", currentPosition + 1),
                             fontSize = 11.sp,
                             color = if (dark) Color.White.copy(alpha = 0.4f) else Color(0xFF10131A).copy(alpha = 0.4f)
                         )
@@ -523,9 +536,11 @@ private fun ActionBar(
     dark: Boolean,
     hasFolder: Boolean,
     canSwitch: Boolean,
+    canRevert: Boolean,
     maxIndex: Int,
     onPickFolder: () -> Unit,
     onSwitchNow: () -> Unit,
+    onRevert: () -> Unit,
     onJump: (Int) -> Unit
 ) {
     var jumpText by rememberSaveable { mutableStateOf("") }
@@ -533,12 +548,12 @@ private fun ActionBar(
     val textColor = if (dark) Color.White else Color(0xFF10131A)
 
     Column {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val shape = RoundedCornerShape(16.dp)
-            // 次按钮：纯玻璃
+            // 次按钮：选文件夹
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1.05f)
                     .height(48.dp)
                     .clip(shape)
                     .background(Glass.surfaceBrush(dark, 0.2f), shape)
@@ -547,16 +562,41 @@ private fun ActionBar(
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Folder, null, Modifier.size(17.dp), tint = textColor)
-                    Spacer(Modifier.width(7.dp))
-                    Text("选择文件夹", fontSize = 14.sp, color = textColor)
+                    Icon(Icons.Default.Folder, null, Modifier.size(16.dp), tint = textColor)
+                    Spacer(Modifier.width(5.dp))
+                    Text(I18n.t("选择文件夹"), fontSize = 13.sp, color = textColor, maxLines = 1)
+                }
+            }
+
+            // 回退一张：没有历史时压暗但仍占位，避免行宽跳动
+            Box(
+                modifier = Modifier
+                    .weight(0.8f)
+                    .height(48.dp)
+                    .clip(shape)
+                    .background(Glass.surfaceBrush(dark, 0.2f), shape)
+                    .border(Glass.border(dark), shape)
+                    .clickable(enabled = canRevert, onClick = onRevert),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Undo, null, Modifier.size(16.dp),
+                        tint = textColor.copy(alpha = if (canRevert) 1f else 0.35f)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        I18n.t("上一张"), fontSize = 13.sp,
+                        color = textColor.copy(alpha = if (canRevert) 1f else 0.35f),
+                        maxLines = 1
+                    )
                 }
             }
 
             // 主按钮：主题色渐变 + 亮边
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1.15f)
                     .height(48.dp)
                     .clip(shape)
                     .background(accent.gradient)
@@ -565,12 +605,13 @@ private fun ActionBar(
                 contentAlignment = Alignment.Center
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.SkipNext, null, Modifier.size(17.dp), tint = Color.White)
-                    Spacer(Modifier.width(7.dp))
+                    Icon(Icons.Default.SkipNext, null, Modifier.size(16.dp), tint = Color.White)
+                    Spacer(Modifier.width(5.dp))
                     Text(
-                        "立即换一张",
-                        fontSize = 14.sp,
-                        color = Color.White.copy(alpha = if (canSwitch) 1f else 0.5f)
+                        I18n.t("立即换一张"),
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = if (canSwitch) 1f else 0.5f),
+                        maxLines = 1
                     )
                 }
             }
@@ -586,7 +627,7 @@ private fun ActionBar(
                     singleLine = true,
                     placeholder = {
                         Text(
-                            "跳到第几张（1 ~ $maxIndex）",
+                            I18n.t("跳到第几张（1 ~ %s）", maxIndex),
                             fontSize = 13.sp,
                             color = textColor.copy(alpha = 0.4f)
                         )
@@ -618,7 +659,7 @@ private fun ActionBar(
                         .padding(horizontal = 18.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("跳转", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = textColor)
+                    Text(I18n.t("跳转"), fontSize = 14.sp, fontWeight = FontWeight.Medium, color = textColor)
                 }
             }
         }
@@ -781,6 +822,7 @@ private fun ImageCell(
     isCurrent: Boolean,
     isFavorite: Boolean,
     isWatched: Boolean,
+    isExcluded: Boolean = false,
     dark: Boolean,
     accent: Accent,
     modifier: Modifier = Modifier,
@@ -873,7 +915,7 @@ private fun ImageCell(
                     .background(accent.base)
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
-                Text("当前", fontSize = 10.sp, color = Color.White)
+                Text(I18n.t("当前"), fontSize = 10.sp, color = Color.White)
             }
         }
 
@@ -889,9 +931,29 @@ private fun ImageCell(
             ) {
                 Icon(
                     Icons.Rounded.Star,
-                    "已收藏",
+                    I18n.t("已收藏"),
                     Modifier.size(14.dp),
                     tint = Color(0xFFF5B831)
+                )
+            }
+        }
+
+        // 被排除的图：左下角压一个「眼睛划掉」小标，一眼看出它不会参与轮换
+        if (isExcluded) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.VisibilityOff,
+                    I18n.t("已排除"),
+                    Modifier.size(13.dp),
+                    tint = Color.White.copy(alpha = 0.9f)
                 )
             }
         }
@@ -923,6 +985,8 @@ private fun ImagePagerOverlay(
     onClose: () -> Unit,
     onSetWallpaper: (ImageItem) -> Unit,
     onToggleFavorite: (ImageItem) -> Unit,
+    excluded: Set<String> = emptySet(),
+    onToggleExclude: (ImageItem) -> Unit = {},
     onNeedMore: () -> Unit
 ) {
     LaunchedEffect(Unit) { onNeedMore() }
@@ -939,6 +1003,7 @@ private fun ImagePagerOverlay(
     val currentIndex = pagerState.currentPage
     val current = images.getOrNull(currentIndex)
     val isFavorite = current != null && current.uriString in favorites
+    val isExcluded = current != null && current.uriString in excluded
 
     /**
      * 0 = 还贴在原来那一格上（尺寸、位置、圆角都等于那张缩略图）
@@ -1142,12 +1207,29 @@ private fun ImagePagerOverlay(
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            "第 ${currentIndex + 1} / ${maxOf(total, images.size)} 张",
+                            I18n.t("第 %s / %s 张", currentIndex + 1, maxOf(total, images.size)),
                             fontSize = 13.sp,
                             color = Color.White
                         )
                     }
                     Spacer(Modifier.weight(1f))
+                    // 排除 / 恢复：被排除的图不进轮换池
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .clickable { current?.let(onToggleExclude) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (isExcluded) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            if (isExcluded) I18n.t("恢复") else I18n.t("排除"),
+                            tint = if (isExcluded) accent.base else Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
                     // 收藏：预览页里最自然的入口
                     Box(
                         modifier = Modifier
@@ -1159,7 +1241,7 @@ private fun ImagePagerOverlay(
                     ) {
                         Icon(
                             if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                            if (isFavorite) "取消收藏" else "收藏",
+                            if (isFavorite) I18n.t("取消收藏") else I18n.t("收藏"),
                             tint = if (isFavorite) Color(0xFFF5B831) else Color.White,
                             modifier = Modifier.size(21.dp)
                         )
@@ -1173,7 +1255,7 @@ private fun ImagePagerOverlay(
                             .clickable(onClick = close),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Close, "关闭", tint = Color.White, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Close, I18n.t("关闭"), tint = Color.White, modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -1224,7 +1306,7 @@ private fun ImagePagerOverlay(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    if (isFavorite) "已收藏" else "收藏",
+                                    if (isFavorite) I18n.t("已收藏") else I18n.t("收藏"),
                                     fontSize = 14.sp,
                                     color = if (isFavorite) Color(0xFFF5B831) else Color.White
                                 )
@@ -1248,7 +1330,7 @@ private fun ImagePagerOverlay(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                "设为壁纸",
+                                I18n.t("设为壁纸"),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Color.White
@@ -1497,18 +1579,18 @@ private fun EmptyHint(
         if (scanning) {
             CircularProgressIndicator(color = accent.base)
             Text(
-                "正在扫描…",
+                I18n.t("正在扫描…"),
                 fontSize = 14.sp,
                 color = if (dark) Color.White.copy(alpha = 0.7f) else Color(0xFF10131A).copy(alpha = 0.6f)
             )
         } else {
             Text(
-                text = if (hasFolder) "这个文件夹里没有可用图片" else "还没有选择图片文件夹",
+                text = if (hasFolder) I18n.t("这个文件夹里没有可用图片") else I18n.t("还没有选择图片文件夹"),
                 fontSize = 15.sp,
                 color = if (dark) Color.White else Color(0xFF10131A)
             )
             Text(
-                text = "支持 jpg/png/webp/bmp/heic，以及私密后缀 wpr/prv/sec/wprimg",
+                text = I18n.t("支持 jpg/png/webp/bmp/heic，以及私密后缀 wpr/prv/sec/wprimg"),
                 fontSize = 12.sp,
                 color = if (dark) Color.White.copy(alpha = 0.5f) else Color(0xFF10131A).copy(alpha = 0.45f)
             )
@@ -1520,7 +1602,7 @@ private fun EmptyHint(
             ) {
                 Icon(Icons.Default.Folder, null, Modifier.size(17.dp))
                 Spacer(Modifier.width(7.dp))
-                Text("选择文件夹")
+                Text(I18n.t("选择文件夹"))
             }
         }
     }
@@ -1528,8 +1610,8 @@ private fun EmptyHint(
 
 /** 把秒数格式化成易读文本 */
 internal fun formatInterval(seconds: Int): String = when {
-    seconds < 60 -> "$seconds 秒"
-    seconds < 3600 -> "${seconds / 60} 分钟"
-    seconds % 3600 == 0 -> "${seconds / 3600} 小时"
-    else -> "${seconds / 3600} 小时 ${(seconds % 3600) / 60} 分"
+    seconds < 60 -> I18n.t("%d 秒", seconds)
+    seconds < 3600 -> I18n.t("%d 分钟", seconds / 60)
+    seconds % 3600 == 0 -> I18n.t("%d 小时", seconds / 3600)
+    else -> I18n.t("%d 小时 %d 分", seconds / 3600, (seconds % 3600) / 60)
 }
