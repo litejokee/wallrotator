@@ -796,7 +796,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val excluded = prefs.getExcludedUrisOnce()
         val decision = Rotation.decide(
             items, watched, favorites, prefs.getOrderModeOnce(),
-            excluded, prefs.getFavoritesOnlyOnce()
+            excluded, prefs.getFavoritesOnlyOnce(),
+            currentUri = prefs.getCurrentImageUriOnce()
         ) ?: return false
 
         // 一轮走完：清空进度，立刻从第二轮开头继续（不空转一次）

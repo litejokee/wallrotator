@@ -38,6 +38,8 @@ object Rotation {
      * @param favorites 收藏的 Uri
      * @param excluded 被排除的 Uri（永远不参与轮换；在 watched 之前过滤，不占进度）
      * @param favoritesOnly 为 true 时只在收藏里选（收藏为空 → 无可选，返回 null）
+     * @param currentUri 当前正显示的图。池子只剩/重置后随机可能抽回它，视觉上等于没换
+     *                   （用户会以为间隔乱了）；池中还有其他候选时避开它
      */
     fun decide(
         items: List<ImageItem>,
@@ -45,7 +47,8 @@ object Rotation {
         favorites: Set<String>,
         orderMode: String,
         excluded: Set<String> = emptySet(),
-        favoritesOnly: Boolean = false
+        favoritesOnly: Boolean = false,
+        currentUri: String? = null
     ): Decision? {
         if (items.isEmpty()) return null
 
@@ -65,10 +68,17 @@ object Rotation {
             pool = base
         }
 
+        // 避开当前正在显示的那张（只在池里还有别的候选时）。
+        // 仅收藏 + 2 张时：一轮走完重置后随机有 50% 抽回当前图 → 这次看不到变化，
+        // 下一次才换 —— 用户看到的就是「有时 10 秒、有时 20 秒」。
+        val pick = if (pool.size > 1 && currentUri != null) {
+            pool.filter { it.uriString != currentUri }.ifEmpty { pool }
+        } else pool
+
         val target = if (orderMode == Prefs.ORDER_RANDOM) {
-            weightedPick(pool, favorites)
+            weightedPick(pick, favorites)
         } else {
-            pool.first()
+            pick.first()
         }
         return Decision(target, reset)
     }

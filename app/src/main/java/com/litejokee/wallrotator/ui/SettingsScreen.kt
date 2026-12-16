@@ -71,6 +71,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,6 +83,7 @@ import com.litejokee.wallrotator.R
 import com.litejokee.wallrotator.data.Prefs
 import com.litejokee.wallrotator.quick.NextWallpaperTileService
 import com.litejokee.wallrotator.quick.RotationTileService
+import com.litejokee.wallrotator.update.ReleaseNotes
 import com.litejokee.wallrotator.util.ColorUtils
 
 /**
@@ -335,7 +337,9 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(I18n.t("锁屏壁纸"), fontSize = 15.sp, color = textColor)
-                            Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.width(12.dp))
+                            // 值右对齐、箭头固定贴右边：不能让值用 weight(fill=false)，
+                            // 否则剩余空间被 Spacer 和它各分一半，箭头会跟着文字长度左右漂
                             Text(
                                 text = if (state.lockUri == null) I18n.t("跟随桌面")
                                 else (lockName ?: I18n.t("单独选一张")),
@@ -343,7 +347,8 @@ fun SettingsScreen(
                                 color = if (state.lockUri == null) textColor.copy(alpha = 0.45f) else accent.base,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1f)
                             )
                             Spacer(Modifier.width(2.dp))
                             Icon(
@@ -751,15 +756,20 @@ fun SettingsScreen(
                     )
                 },
                 text = {
-                    Text(
-                        info.notes.lineSequence()
-                            .map { it.trimEnd() }
-                            .filter { it.isNotBlank() }
-                            .take(14)
-                            .joinToString("\n"),
-                        fontSize = 13.sp,
-                        color = textColor.copy(alpha = 0.82f)
-                    )
+                    // GitHub Release 正文是 Markdown，先去掉符号再显示（否则满屏 ## / **）
+                    val notes = remember(info.notes) { ReleaseNotes.format(info.notes) }
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            notes,
+                            fontSize = 13.sp,
+                            color = textColor.copy(alpha = 0.82f),
+                            lineHeight = 19.sp
+                        )
+                    }
                 },
                 confirmButton = {
                     TextButton(onClick = {

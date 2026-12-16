@@ -114,4 +114,35 @@ class RotationTest {
             assertEquals(uri("c"), d!!.target.uriString)
         }
     }
+
+    @Test
+    fun `重置后随机不抽回当前这张`() {
+        val all = items("a", "b")
+        val fav = setOf(uri("a"), uri("b"))
+        repeat(40) {
+            val d = Rotation.decide(
+                items = all,
+                watched = fav, // 两张都轮过 → 触发重置
+                favorites = fav,
+                orderMode = Prefs.ORDER_RANDOM,
+                favoritesOnly = true,
+                currentUri = uri("a")
+            )
+            assertTrue(d!!.reset)
+            assertEquals(uri("b"), d.target.uriString)
+        }
+    }
+
+    @Test
+    fun `池里只有当前这一张时仍会选它`() {
+        val d = Rotation.decide(
+            items = items("a"),
+            watched = emptySet(),
+            favorites = setOf(uri("a")),
+            orderMode = Prefs.ORDER_SEQUENTIAL,
+            favoritesOnly = true,
+            currentUri = uri("a")
+        )
+        assertEquals(uri("a"), d!!.target.uriString)
+    }
 }

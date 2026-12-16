@@ -220,7 +220,8 @@ object RotateEngine {
         val favoritesOnly = snap[Prefs.FAVORITES_ONLY] ?: false
 
         val decision = Rotation.decide(
-            items, watched, favorites, orderMode, excluded, favoritesOnly
+            items, watched, favorites, orderMode, excluded, favoritesOnly,
+            currentUri = snap[Prefs.CURRENT_IMAGE_URI]
         )
         if (decision == null) {
             Log.e(TAG, "没有可选的图片")
