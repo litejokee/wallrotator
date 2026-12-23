@@ -122,16 +122,26 @@ private fun AppRoot(vm: MainViewModel) {
         )
     }
 
+    // 文件夹授权统一走这里：读写都要，删除照片要有写权限。
+    // 万一系统只给了读（个别 ROM），退回只授读，不影响浏览轮换。
+    fun takeFolderPermission(uri: Uri) {
+        val resolver = vm.getApplication<android.app.Application>().contentResolver
+        val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { resolver.takePersistableUriPermission(uri, rw) }
+            .onFailure {
+                runCatching {
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+    }
+
     // SAF 文件夹选择器
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         uri?.let {
             // 持久化授权，否则重启后失效
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            vm.getApplication<android.app.Application>()
-                .contentResolver
-                .takePersistableUriPermission(it, flags)
+            takeFolderPermission(it)
             vm.onFolderSelected(it)
         }
     }
@@ -141,11 +151,18 @@ private fun AppRoot(vm: MainViewModel) {
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
         uri?.let {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            vm.getApplication<android.app.Application>()
-                .contentResolver
-                .takePersistableUriPermission(it, flags)
+            takeFolderPermission(it)
             vm.addFolder(it)
+        }
+    }
+
+    // 删除时发现文件夹只有读权限：重新选一次原文件夹授予写权限
+    val writeGrantPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        uri?.let {
+            takeFolderPermission(it)
+            vm.onWriteGranted(it)
         }
     }
 
@@ -205,7 +222,8 @@ private fun AppRoot(vm: MainViewModel) {
             MainScreen(
                 vm = vm,
                 onPickFolder = { folderPicker.launch(null) },
-                onOpenSettings = { showSettings = true }
+                onOpenSettings = { showSettings = true },
+                onRequestWriteGrant = { writeGrantPicker.launch(null) }
             )
         }
 

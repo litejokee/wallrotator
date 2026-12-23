@@ -34,7 +34,10 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -150,7 +153,8 @@ import kotlin.math.roundToInt
 fun MainScreen(
     vm: MainViewModel,
     onPickFolder: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onRequestWriteGrant: () -> Unit = {}
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val images by vm.orderedImages.collectAsStateWithLifecycle()
@@ -177,6 +181,22 @@ fun MainScreen(
     val previewList = vm.previewList() ?: emptyList()
     // 可见格子当前的窗口矩形，按 Uri 存（滚动/重排都会更新）
     val cellRects = remember { mutableStateMapOf<String, Rect>() }
+
+    // ---- 照片管理（多选删除）----
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    // 待确认删除的图（来自多选或预览页）
+    var confirmDelete by remember { mutableStateOf<List<ImageItem>>(emptyList()) }
+    val deleteUi by vm.deleteUi.collectAsStateWithLifecycle()
+
+    // 删除结束（成功 / 失败）都退出多选；需授权的情况走下面的 NeedWrite 弹窗
+    LaunchedEffect(deleteUi) {
+        if (deleteUi is MainViewModel.DeleteUi.Finished) {
+            selecting = false
+            selected = emptySet()
+            vm.consumeDelete()
+        }
+    }
 
 
     // 当前壁纸在网格里的位置（只用于展示「第几张」）
@@ -227,43 +247,69 @@ fun MainScreen(
             ) {
                 Spacer(Modifier.height(8.dp))
 
-                TopBar(
-                    dark = dark,
-                    scanning = scanning,
-                    onRefresh = { vm.refresh() },
-                    onOpenSettings = onOpenSettings
-                )
+                if (selecting) {
+                    // 多选模式：顶栏让位给「已选 N 张」，状态卡和按钮暂时收起，网格更大
+                    SelectTopBar(
+                        dark = dark,
+                        selectedCount = selected.size,
+                        allSelected = images.isNotEmpty() && selected.size == images.size,
+                        onClose = {
+                            selecting = false
+                            selected = emptySet()
+                        },
+                        onToggleAll = {
+                            selected = if (images.isNotEmpty() && selected.size == images.size) {
+                                emptySet()
+                            } else {
+                                images.map { it.uriString }.toSet()
+                            }
+                        }
+                    )
+                    Spacer(Modifier.height(14.dp))
+                } else {
+                    TopBar(
+                        dark = dark,
+                        scanning = scanning,
+                        canManage = images.isNotEmpty(),
+                        onManage = {
+                            selecting = true
+                            selected = emptySet()
+                        },
+                        onRefresh = { vm.refresh() },
+                        onOpenSettings = onOpenSettings
+                    )
 
-                Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(14.dp))
 
-                StatusCard(
-                    dark = dark,
-                    enabled = state.enabled,
-                    imageCount = state.imageCount,
-                    unwatchedCount = state.unwatchedCount,
-                    favoriteCount = state.favoriteCount,
-                    intervalSeconds = state.intervalSeconds,
-                    isRandom = state.isRandom,
-                    currentPosition = currentPosition,
-                    hasFolder = state.hasFolder,
-                    onToggle = { vm.setEnabled(it) }
-                )
+                    StatusCard(
+                        dark = dark,
+                        enabled = state.enabled,
+                        imageCount = state.imageCount,
+                        unwatchedCount = state.unwatchedCount,
+                        favoriteCount = state.favoriteCount,
+                        intervalSeconds = state.intervalSeconds,
+                        isRandom = state.isRandom,
+                        currentPosition = currentPosition,
+                        hasFolder = state.hasFolder,
+                        onToggle = { vm.setEnabled(it) }
+                    )
 
-                Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(12.dp))
 
-                ActionBar(
-                    dark = dark,
-                    hasFolder = state.hasFolder,
-                    canSwitch = state.imageCount > 0,
-                    canRevert = state.canRevert,
-                    maxIndex = images.size,
-                    onPickFolder = onPickFolder,
-                    onSwitchNow = { vm.switchNow() },
-                    onRevert = { vm.revertPrevious() },
-                    onJump = { n -> images.getOrNull(n - 1)?.let { vm.setWallpaper(it) } }
-                )
+                    ActionBar(
+                        dark = dark,
+                        hasFolder = state.hasFolder,
+                        canSwitch = state.imageCount > 0,
+                        canRevert = state.canRevert,
+                        maxIndex = images.size,
+                        onPickFolder = onPickFolder,
+                        onSwitchNow = { vm.switchNow() },
+                        onRevert = { vm.revertPrevious() },
+                        onJump = { n -> images.getOrNull(n - 1)?.let { vm.setWallpaper(it) } }
+                    )
 
-                Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(14.dp))
+                }
 
                 if (images.isEmpty()) {
                     EmptyHint(
@@ -293,6 +339,8 @@ fun MainScreen(
                                     isFavorite = item.uriString in favorites,
                                     isWatched = item.uriString in watched,
                                     isExcluded = item.uriString in excluded,
+                                    selecting = selecting,
+                                    selected = item.uriString in selected,
                                     dark = dark,
                                     accent = accent,
                                     // 轮换把刚用过的那张沉到底时，整格平滑滑过去，
@@ -304,12 +352,20 @@ fun MainScreen(
                                     onRect = { r -> cellRects[item.uriString] = r },
                                     onRectGone = { cellRects.remove(item.uriString) },
                                     onClick = { rect ->
-                                        cellRects[item.uriString] = rect
-                                        previewOrigin = rect
-                                        // 冻结一份列表：轮换会让 orderedImages 重排，
-                                        // 不冻的话 pager 里正在看的那张会被换成别人
-                                        vm.beginPreview(images)
-                                        previewIndex = index
+                                        if (selecting) {
+                                            selected = if (item.uriString in selected) {
+                                                selected - item.uriString
+                                            } else {
+                                                selected + item.uriString
+                                            }
+                                        } else {
+                                            cellRects[item.uriString] = rect
+                                            previewOrigin = rect
+                                            // 冻结一份列表：轮换会让 orderedImages 重排，
+                                            // 不冻的话 pager 里正在看的那张会被换成别人
+                                            vm.beginPreview(images)
+                                            previewIndex = index
+                                        }
                                     },
                                     onToggleFavorite = { vm.toggleFavorite(item) }
                                 )
@@ -321,12 +377,40 @@ fun MainScreen(
                             totalItems = images.size,
                             dark = dark,
                             accent = accent,
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .width(18.dp)
-                                .padding(vertical = 4.dp)
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .width(18.dp)
+                                        .padding(vertical = 4.dp)
                         )
                     }
+                }
+
+                // 多选模式底部：删除按钮
+                if (selecting) {
+                    Spacer(Modifier.height(10.dp))
+                    val canDelete = selected.isNotEmpty()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (canDelete) Color(0xFFE5484D)
+                                else Color(0xFF9CA3AF).copy(alpha = if (dark) 0.28f else 0.45f)
+                            )
+                            .clickable(enabled = canDelete) {
+                                confirmDelete = images.filter { it.uriString in selected }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (canDelete) I18n.t("删除（%s）", selected.size) else I18n.t("删除"),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = if (canDelete) 1f else 0.7f)
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
                 }
             }
 
@@ -359,7 +443,76 @@ fun MainScreen(
                 onToggleFavorite = { vm.toggleFavorite(it) },
                 excluded = excluded,
                 onToggleExclude = { vm.toggleExcluded(it) },
+                onDelete = { item -> vm.deleteImages(listOf(item)) },
                 onNeedMore = { vm.loadAllForPreview() }
+            )
+        }
+
+        // 删除确认（多选删除走这里；预览页里的单张删除在预览层内确认）
+        if (confirmDelete.isNotEmpty()) {
+            val n = confirmDelete.size
+            val dialogText = if (dark) Color.White else Color(0xFF10131A)
+            AlertDialog(
+                onDismissRequest = { confirmDelete = emptyList() },
+                containerColor = if (dark) Color(0xFF171A21) else Color(0xFFF7F8FB),
+                titleContentColor = dialogText,
+                textContentColor = dialogText.copy(alpha = 0.72f),
+                title = {
+                    Text(
+                        if (n == 1) I18n.t("删除这张照片？") else I18n.t("删除 %s 张照片？", n),
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                text = {
+                    Text(I18n.t("文件将从文件夹中永久删除，无法恢复。"), fontSize = 13.sp, lineHeight = 20.sp)
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val items = confirmDelete
+                        confirmDelete = emptyList()
+                        vm.deleteImages(items)
+                    }) {
+                        Text(I18n.t("删除"), color = Color(0xFFE5484D), fontWeight = FontWeight.Medium)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = emptyList() }) {
+                        Text(I18n.t("取消"), color = dialogText.copy(alpha = 0.6f))
+                    }
+                }
+            )
+        }
+
+        // 文件夹只授了读权限：引导重新选一次拿写权限后自动继续删
+        val needWrite = deleteUi as? MainViewModel.DeleteUi.NeedWrite
+        if (needWrite != null) {
+            val dialogText = if (dark) Color.White else Color(0xFF10131A)
+            AlertDialog(
+                onDismissRequest = { vm.cancelDelete() },
+                containerColor = if (dark) Color(0xFF171A21) else Color(0xFFF7F8FB),
+                titleContentColor = dialogText,
+                textContentColor = dialogText.copy(alpha = 0.72f),
+                title = {
+                    Text(I18n.t("需要重新授权"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                },
+                text = {
+                    Text(
+                        I18n.t("这个文件夹当初只授权了读取，删除需要重新选择它并允许管理文件。"),
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { onRequestWriteGrant() }) {
+                        Text(I18n.t("去授权"), color = accent.base, fontWeight = FontWeight.Medium)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.cancelDelete() }) {
+                        Text(I18n.t("取消"), color = dialogText.copy(alpha = 0.6f))
+                    }
+                }
             )
         }
 
@@ -373,6 +526,8 @@ fun MainScreen(
 private fun TopBar(
     dark: Boolean,
     scanning: Boolean,
+    canManage: Boolean,
+    onManage: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -394,6 +549,12 @@ private fun TopBar(
             )
         }
 
+        if (canManage) {
+            GlassIconButton(dark = dark, onClick = onManage) {
+                Icon(Icons.Default.Edit, I18n.t("管理照片"), tint = if (dark) Color.White else Color(0xFF10131A))
+            }
+            Spacer(Modifier.width(10.dp))
+        }
         GlassIconButton(dark = dark, enabled = !scanning, onClick = onRefresh) {
             if (scanning) {
                 CircularProgressIndicator(
@@ -409,6 +570,45 @@ private fun TopBar(
         GlassIconButton(dark = dark, onClick = onOpenSettings) {
             Icon(Icons.Default.Settings, I18n.t("设置"), tint = if (dark) Color.White else Color(0xFF10131A))
         }
+    }
+}
+
+/** 多选模式顶栏：关闭 + 已选数量 + 全选 */
+@Composable
+private fun SelectTopBar(
+    dark: Boolean,
+    selectedCount: Int,
+    allSelected: Boolean,
+    onClose: () -> Unit,
+    onToggleAll: () -> Unit
+) {
+    val textColor = if (dark) Color.White else Color(0xFF10131A)
+    val accent = LocalAccent.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        GlassIconButton(dark = dark, onClick = onClose) {
+            Icon(Icons.Default.Close, I18n.t("取消"), tint = textColor)
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = if (selectedCount == 0) I18n.t("选择照片") else I18n.t("已选 %s 张", selectedCount),
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = textColor,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = if (allSelected) I18n.t("取消全选") else I18n.t("全选"),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = accent.base,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleAll)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        )
     }
 }
 
@@ -823,6 +1023,8 @@ private fun ImageCell(
     isFavorite: Boolean,
     isWatched: Boolean,
     isExcluded: Boolean = false,
+    selecting: Boolean = false,
+    selected: Boolean = false,
     dark: Boolean,
     accent: Accent,
     modifier: Modifier = Modifier,
@@ -853,6 +1055,8 @@ private fun ImageCell(
     }
 
     val border = when {
+        selecting && selected -> BorderStroke(2.dp, accent.base)
+        selecting -> Glass.border(dark)
         isCurrent -> BorderStroke(2.dp, accent.base)
         isFavorite -> BorderStroke(1.5.dp, Color(0xFFF5B831).copy(alpha = 0.8f))
         else -> Glass.border(dark)
@@ -879,7 +1083,8 @@ private fun ImageCell(
                 onClick = { onClick(cellRect) },
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleFavorite()
+                    // 多选模式下长按不切收藏，避免误操作
+                    if (!selecting) onToggleFavorite()
                 }
             )
     ) {
@@ -895,10 +1100,36 @@ private fun ImageCell(
             modifier = Modifier.fillMaxSize()
         )
 
+        // 多选模式下未选中的格子压暗一点，选中的更醒目
+        if (selecting && !selected) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.28f))
+            )
+        }
+
+        if (selecting) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected) accent.base else Color.Black.copy(alpha = 0.35f))
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(50)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Icon(Icons.Default.Check, null, Modifier.size(14.dp), tint = Color.White)
+                }
+            }
+        }
+
         // 已轮过：压一层半透明黑。
         // 之前用 Modifier.alpha(0.6) 去压，结果在浅色主题下是「变亮」而不是变暗
         // ——底下是白色玻璃底，alpha 一降反而更白。叠黑才是两种主题都成立的「变暗」。
-        if (isWatched && !isCurrent) {
+        if (isWatched && !isCurrent && !selecting) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -906,7 +1137,7 @@ private fun ImageCell(
             )
         }
 
-        if (isCurrent) {
+        if (isCurrent && !selecting) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -987,6 +1218,7 @@ private fun ImagePagerOverlay(
     onToggleFavorite: (ImageItem) -> Unit,
     excluded: Set<String> = emptySet(),
     onToggleExclude: (ImageItem) -> Unit = {},
+    onDelete: (ImageItem) -> Unit = {},
     onNeedMore: () -> Unit
 ) {
     LaunchedEffect(Unit) { onNeedMore() }
@@ -1016,6 +1248,8 @@ private fun ImagePagerOverlay(
     // 这时候没有「从那格展开」的起点，直接以满屏状态出现，别重放一遍动画
     val expand = remember { Animatable(if (origin == null) 1f else 0f) }
     var closing by remember { mutableStateOf(false) }
+    // 预览页删除确认
+    var askDelete by remember { mutableStateOf(false) }
 
     // 双指缩放时立刻把翻页关掉。
     //
@@ -1247,6 +1481,23 @@ private fun ImagePagerOverlay(
                         )
                     }
                     Spacer(Modifier.width(10.dp))
+                    // 删除这张：确认后缩回去并删文件（含私密后缀）
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .clickable { if (current != null) askDelete = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            I18n.t("删除"),
+                            tint = Color(0xFFFF8A80),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
                     Box(
                         modifier = Modifier
                             .size(40.dp)
@@ -1340,6 +1591,47 @@ private fun ImagePagerOverlay(
                 }
             }
         }
+    }
+
+    // 删单张的确认框（深色预览层上用深色底）
+    if (askDelete && current != null) {
+        AlertDialog(
+            onDismissRequest = { askDelete = false },
+            containerColor = Color(0xFF171A21),
+            titleContentColor = Color.White,
+            textContentColor = Color.White.copy(alpha = 0.72f),
+            title = {
+                Text(
+                    I18n.t("删除这张照片？"),
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    I18n.t("文件将从文件夹中永久删除，无法恢复。"),
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    askDelete = false
+                    val item = current
+                    if (item != null) {
+                        close()
+                        onDelete(item)
+                    }
+                }) {
+                    Text(I18n.t("删除"), color = Color(0xFFE5484D), fontWeight = FontWeight.Medium)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { askDelete = false }) {
+                    Text(I18n.t("取消"), color = Color.White.copy(alpha = 0.6f))
+                }
+            }
+        )
     }
 }
 

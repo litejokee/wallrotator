@@ -155,6 +155,28 @@ object I18n {
         "请在通知栏编辑里手动添加磁贴" to "Add the tiles in Quick Settings edit",
         "磁贴已添加" to "Tiles added",
 
+        // ---- 照片管理（选择 / 删除） ----
+        "管理照片" to "Manage photos",
+        "选择照片" to "Select photos",
+        "已选 %s 张" to "%s selected",
+        "全选" to "Select all",
+        "取消全选" to "Deselect all",
+        "取消" to "Cancel",
+        "删除" to "Delete",
+        "删除（%s）" to "Delete (%s)",
+        "删除这张照片？" to "Delete this photo?",
+        "删除 %s 张照片？" to "Delete %s photos?",
+        "文件将从文件夹中永久删除，无法恢复。" to
+            "The file will be permanently deleted from the folder. This cannot be undone.",
+        "已删除 %s 张" to "Deleted %s",
+        "已删除 %s 张，%s 张失败" to "Deleted %s, %s failed",
+        "删除失败" to "Delete failed",
+        "需要重新授权" to "Permission needed",
+        "这个文件夹当初只授权了读取，删除需要重新选择它并允许管理文件。" to
+            "This folder was granted read-only access. Select it again and allow file management to delete.",
+        "去授权" to "Grant access",
+        "选的不是原来的文件夹" to "That is not the original folder",
+
         // ---- 提示消息 ----
         "轮换已开启" to "Rotation on",
         "已选择文件夹" to "Folder selected",

@@ -13,6 +13,7 @@ import com.litejokee.wallrotator.BuildConfig
 import com.litejokee.wallrotator.backup.ConfigBackup
 import com.litejokee.wallrotator.data.FolderScanner
 import com.litejokee.wallrotator.data.ImageItem
+import com.litejokee.wallrotator.data.PhotoFiles
 import com.litejokee.wallrotator.data.Prefs
 import com.litejokee.wallrotator.data.Rotation
 import com.litejokee.wallrotator.data.ThemeExtractor
@@ -594,6 +595,116 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _message.value = I18n.t("设置失败")
             }
         }
+    }
+
+    // ======================= 删除照片 =======================
+
+    sealed interface DeleteUi {
+        data object Idle : DeleteUi
+        /** 文件夹当初只授了读权限：需要重新选一次该文件夹授予写权限才能删 */
+        data class NeedWrite(val folders: List<String>) : DeleteUi
+        /** 这一批处理完了（成功或失败都走这里） */
+        data class Finished(val deleted: Int) : DeleteUi
+    }
+
+    private val _deleteUi = MutableStateFlow<DeleteUi>(DeleteUi.Idle)
+    val deleteUi: StateFlow<DeleteUi> = _deleteUi.asStateFlow()
+
+    /** 等写权限到位后要继续删的那批图 */
+    private var pendingDelete: List<ImageItem>? = null
+
+    /**
+     * 删除照片（单张或批量）。
+     *
+     * 先整体查写权限：要么全删，要么先去授权，不做「删一半」。
+     * 删成功的，用 Prefs.forgetImage 清掉它在 App 里的全部痕迹。
+     */
+    fun deleteImages(items: List<ImageItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch { deleteInternal(items) }
+    }
+
+    private suspend fun deleteInternal(items: List<ImageItem>) {
+        val resolver = getApplication<Application>().contentResolver
+
+        val noPermission = items.filter { !PhotoFiles.canWrite(resolver, it.uri) }
+        if (noPermission.isNotEmpty()) {
+            pendingDelete = items
+            val trees = noPermission
+                .mapNotNull { PhotoFiles.treeUriOf(it.uri) }
+                .map { it.toString() }
+                .distinct()
+            _deleteUi.value = DeleteUi.NeedWrite(trees)
+            return
+        }
+
+        val deleted = ArrayList<String>()
+        var failed = 0
+        for (item in items) {
+            if (PhotoFiles.delete(resolver, item.uri)) {
+                deleted.add(item.uriString)
+                prefs.forgetImage(item.uriString)
+            } else {
+                failed++
+                Log.w("MainViewModel", "删除失败: ${item.name}")
+            }
+        }
+        pendingDelete = null
+
+        if (deleted.isEmpty()) {
+            _message.value = I18n.t("删除失败")
+            _deleteUi.value = DeleteUi.Finished(0)
+            return
+        }
+
+        val gone = deleted.toSet()
+        // 立刻从内存列表拿掉，不等重扫
+        _images.value = _images.value.filter { it.uriString !in gone }
+        _imageCount.value = (_imageCount.value - deleted.size).coerceAtLeast(0)
+        _message.value = if (failed == 0) {
+            I18n.t("已删除 %s 张", deleted.size)
+        } else {
+            I18n.t("已删除 %s 张，%s 张失败", deleted.size, failed)
+        }
+        _deleteUi.value = DeleteUi.Finished(deleted.size)
+        refresh() // 以磁盘实际内容为准再核一遍
+    }
+
+    /** 用户在系统选择器里重新选了文件夹并授权（读写）后回来 */
+    fun onWriteGranted(uri: Uri) {
+        val app = getApplication<Application>()
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        val pending = pendingDelete
+        if (pending.isNullOrEmpty()) {
+            _deleteUi.value = DeleteUi.Idle
+            return
+        }
+        val granted = PhotoFiles.treeUriOf(uri)?.toString() ?: uri.toString()
+        val wanted = pending
+            .mapNotNull { PhotoFiles.treeUriOf(it.uri) }
+            .map { it.toString() }
+            .toSet()
+        if (granted !in wanted) {
+            _message.value = I18n.t("选的不是原来的文件夹")
+            return
+        }
+        viewModelScope.launch { deleteInternal(pending) }
+    }
+
+    /** 放弃这次删除（取消授权弹窗） */
+    fun cancelDelete() {
+        pendingDelete = null
+        _deleteUi.value = DeleteUi.Idle
+    }
+
+    /** UI 处理完结果后复位 */
+    fun consumeDelete() {
+        _deleteUi.value = DeleteUi.Idle
     }
 
     // ======================= 配置备份 =======================

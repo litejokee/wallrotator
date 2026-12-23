@@ -306,6 +306,29 @@ class Prefs(private val context: Context) {
         return nowFavorite
     }
 
+    /**
+     * 删掉一张照片后，把它在 App 里的所有痕迹一起清掉：
+     * 进度、收藏、排除、历史、锁屏单图、当前壁纸、主题取色来源。
+     *
+     * 不清的话会留下指向已删除文件的 Uri：计数对不上、回退时设壁纸失败、
+     * 背景图加载不出来。
+     */
+    suspend fun forgetImage(uriString: String) = context.dataStore.edit { p ->
+        val watched = p[WATCHED_URIS]
+        if (watched != null && uriString in watched) p[WATCHED_URIS] = watched - uriString
+        val favorites = p[FAVORITE_URIS]
+        if (favorites != null && uriString in favorites) p[FAVORITE_URIS] = favorites - uriString
+        val excluded = p[EXCLUDED_URIS]
+        if (excluded != null && uriString in excluded) p[EXCLUDED_URIS] = excluded - uriString
+        val hist = parseList(p[HISTORY_URIS])
+        if (uriString in hist) {
+            p[HISTORY_URIS] = JSONArray(hist.filter { it != uriString }).toString()
+        }
+        if (p[LOCK_URI] == uriString) p.remove(LOCK_URI)
+        if (p[CURRENT_IMAGE_URI] == uriString) p.remove(CURRENT_IMAGE_URI)
+        if (p[THEME_AUTO_URI] == uriString) p.remove(THEME_AUTO_URI)
+    }
+
     // ---- 主题色 ----
 
     suspend fun setThemeMode(mode: String) = context.dataStore.edit { it[THEME_MODE] = mode }
