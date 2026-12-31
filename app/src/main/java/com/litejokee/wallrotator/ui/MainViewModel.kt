@@ -14,6 +14,7 @@ import com.litejokee.wallrotator.backup.ConfigBackup
 import com.litejokee.wallrotator.data.FolderScanner
 import com.litejokee.wallrotator.data.ImageItem
 import com.litejokee.wallrotator.data.PhotoFiles
+import com.litejokee.wallrotator.data.PhotoImporter
 import com.litejokee.wallrotator.data.Prefs
 import com.litejokee.wallrotator.data.Rotation
 import com.litejokee.wallrotator.data.ThemeExtractor
@@ -679,6 +680,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
         }
+
+        // 导入等写权限的情况优先处理
+        val pendingImp = pendingImport
+        if (pendingImp != null) {
+            viewModelScope.launch {
+                val dest = prefs.getFolderUrisOnce().firstOrNull()?.let { Uri.parse(it) }
+                val granted = PhotoFiles.treeUriOf(uri)?.toString() ?: uri.toString()
+                if (dest == null || granted != dest.toString()) {
+                    _message.value = I18n.t("选的不是原来的文件夹")
+                    return@launch
+                }
+                importInternal(pendingImp, dest)
+            }
+            return
+        }
+
         val pending = pendingDelete
         if (pending.isNullOrEmpty()) {
             _deleteUi.value = DeleteUi.Idle
@@ -705,6 +722,88 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** UI 处理完结果后复位 */
     fun consumeDelete() {
         _deleteUi.value = DeleteUi.Idle
+    }
+
+    // ======================= 导入照片 =======================
+
+    sealed interface ImportUi {
+        data object Idle : ImportUi
+        /** 第一个图源只有读权限：要重新选一次它、授予写权限才能导入 */
+        data class NeedWrite(val folder: String) : ImportUi
+        data class Finished(val imported: Int, val skipped: Int, val failed: Int) : ImportUi
+    }
+
+    private val _importUi = MutableStateFlow<ImportUi>(ImportUi.Idle)
+    val importUi: StateFlow<ImportUi> = _importUi.asStateFlow()
+
+    /** 等写权限到位后要继续导入的那批 Uri */
+    private var pendingImport: List<Uri>? = null
+
+    /**
+     * 分享进来（ACTION_SEND / SEND_MULTIPLE）。
+     * tick 用于让界面先切回首页（万一分享时正停在设置页）。
+     */
+    fun importShared(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _shareImportTick.value++
+        importImages(uris)
+    }
+
+    private val _shareImportTick = MutableStateFlow(0)
+    val shareImportTick: StateFlow<Int> = _shareImportTick.asStateFlow()
+
+    /**
+     * 导入图片到第一个图源文件夹：自动改成 .wpr 私密后缀、重名不覆盖、同名同大小跳过。
+     * 相册/来源里的原图不删。
+     */
+    fun importImages(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val dest = prefs.getFolderUrisOnce().firstOrNull()?.let { Uri.parse(it) }
+            if (dest == null) {
+                _message.value = I18n.t("先选一个文件夹")
+                return@launch
+            }
+            if (!PhotoFiles.canWrite(getApplication<Application>().contentResolver, dest)) {
+                pendingImport = uris
+                _importUi.value = ImportUi.NeedWrite(dest.toString())
+                return@launch
+            }
+            importInternal(uris, dest)
+        }
+    }
+
+    private suspend fun importInternal(uris: List<Uri>, dest: Uri) {
+        val resolver = getApplication<Application>().contentResolver
+        val summary = withContext(Dispatchers.IO) {
+            runCatching { PhotoImporter.import(resolver, dest, uris) }.getOrNull()
+        }
+        pendingImport = null
+        if (summary == null) {
+            _message.value = I18n.t("导入失败")
+            _importUi.value = ImportUi.Finished(0, 0, uris.size)
+            return
+        }
+        val skippedAll = summary.skipped + summary.failed
+        _message.value = when {
+            summary.imported > 0 && skippedAll == 0 -> I18n.t("已导入 %s 张", summary.imported)
+            summary.imported > 0 -> I18n.t("已导入 %s 张，跳过 %s 张", summary.imported, skippedAll)
+            summary.skipped > 0 && summary.failed == 0 -> I18n.t("重复的图片已跳过")
+            else -> I18n.t("导入失败")
+        }
+        _importUi.value = ImportUi.Finished(summary.imported, summary.skipped, summary.failed)
+        if (summary.imported > 0) refresh()
+    }
+
+    /** 放弃这次导入（取消授权弹窗） */
+    fun cancelImport() {
+        pendingImport = null
+        _importUi.value = ImportUi.Idle
+    }
+
+    /** UI 处理完结果后复位 */
+    fun consumeImport() {
+        _importUi.value = ImportUi.Idle
     }
 
     // ======================= 配置备份 =======================

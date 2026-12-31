@@ -15,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -70,6 +71,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        // 从「分享」冷启动：只在首次创建时处理，避免重建（换壁纸/深色切换）重复导入
+        if (savedInstanceState == null) handleShareIntent(intent)
+
         setContent {
             val state by vm.uiState.collectAsStateWithLifecycle()
             // remember 一下：staticCompositionLocalOf 每次 provider 重组都会
@@ -82,6 +86,45 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // 分享时复用已有界面（singleTask）
+        handleShareIntent(intent)
+    }
+
+    /** 分享菜单进来的图片 → 交给 ViewModel 导入（自动改 .wpr 后缀存进第一个图源） */
+    private fun handleShareIntent(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                val uri = readSharedUri(intent)
+                if (uri != null) vm.importShared(listOf(uri))
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = readSharedUris(intent)
+                if (uris.isNotEmpty()) vm.importShared(uris)
+            }
+        }
+    }
+
+    private fun readSharedUri(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+        }
+
+    private fun readSharedUris(intent: Intent): List<Uri> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                .orEmpty().filterNotNull()
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                ?.filterNotNull().orEmpty()
+        }
 
     override fun onResume() {
         super.onResume()
@@ -96,6 +139,12 @@ private fun AppRoot(vm: MainViewModel) {
     // rememberSaveable：Activity 被系统 relaunch（改深色模式、字体大小、
     // 分屏切换等）时能恢复状态。之前用 remember，一重建就弹回首页。
     var showSettings by rememberSaveable { mutableStateOf(false) }
+
+    // 从分享进来时若正停在设置页，先切回首页（导完能直接看到网格变化）
+    val shareTick by vm.shareImportTick.collectAsStateWithLifecycle()
+    LaunchedEffect(shareTick) {
+        if (shareTick > 0) showSettings = false
+    }
 
     // 物理返回键：在设置页时返回首页，而不是直接退出 App
     BackHandler(enabled = showSettings) { showSettings = false }
@@ -166,6 +215,13 @@ private fun AppRoot(vm: MainViewModel) {
         }
     }
 
+    // 首页「导入图片」：系统照片选择器，多选（不需要相册权限，靠系统授权临时读取）
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        if (uris.isNotEmpty()) vm.importImages(uris)
+    }
+
     // 电池优化豁免申请（国产 ROM 必需，否则锁屏后进程被冻结）
     val batteryOptLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -223,7 +279,12 @@ private fun AppRoot(vm: MainViewModel) {
                 vm = vm,
                 onPickFolder = { folderPicker.launch(null) },
                 onOpenSettings = { showSettings = true },
-                onRequestWriteGrant = { writeGrantPicker.launch(null) }
+                onRequestWriteGrant = { writeGrantPicker.launch(null) },
+                onImportImages = {
+                    imagePicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
             )
         }
 

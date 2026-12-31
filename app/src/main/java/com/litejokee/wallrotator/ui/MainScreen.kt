@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -154,7 +155,8 @@ fun MainScreen(
     vm: MainViewModel,
     onPickFolder: () -> Unit,
     onOpenSettings: () -> Unit,
-    onRequestWriteGrant: () -> Unit = {}
+    onRequestWriteGrant: () -> Unit = {},
+    onImportImages: () -> Unit = {}
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
     val images by vm.orderedImages.collectAsStateWithLifecycle()
@@ -196,6 +198,12 @@ fun MainScreen(
             selected = emptySet()
             vm.consumeDelete()
         }
+    }
+
+    // 导入结果只用来复位状态；提示消息走 Snackbar（vm.message）
+    val importUi by vm.importUi.collectAsStateWithLifecycle()
+    LaunchedEffect(importUi) {
+        if (importUi is MainViewModel.ImportUi.Finished) vm.consumeImport()
     }
 
 
@@ -270,6 +278,8 @@ fun MainScreen(
                     TopBar(
                         dark = dark,
                         scanning = scanning,
+                        canImport = state.hasFolder,
+                        onImport = onImportImages,
                         canManage = images.isNotEmpty(),
                         onManage = {
                             selecting = true
@@ -316,7 +326,8 @@ fun MainScreen(
                         dark = dark,
                         hasFolder = state.hasFolder,
                         scanning = scanning,
-                        onPickFolder = onPickFolder
+                        onPickFolder = onPickFolder,
+                        onImport = onImportImages
                     )
                 } else {
                     // 用 Row 而不是 overlay：overlay 方案里滚动条盖在 grid 上，
@@ -516,6 +527,38 @@ fun MainScreen(
             )
         }
 
+        // 导入时发现第一个图源只有读权限：同样重新授权后自动继续
+        val needWriteImport = importUi as? MainViewModel.ImportUi.NeedWrite
+        if (needWriteImport != null) {
+            val dialogText = if (dark) Color.White else Color(0xFF10131A)
+            AlertDialog(
+                onDismissRequest = { vm.cancelImport() },
+                containerColor = if (dark) Color(0xFF171A21) else Color(0xFFF7F8FB),
+                titleContentColor = dialogText,
+                textContentColor = dialogText.copy(alpha = 0.72f),
+                title = {
+                    Text(I18n.t("需要重新授权"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                },
+                text = {
+                    Text(
+                        I18n.t("这个文件夹当初只授权了读取，导入需要重新选择它并允许管理文件。"),
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { onRequestWriteGrant() }) {
+                        Text(I18n.t("去授权"), color = accent.base, fontWeight = FontWeight.Medium)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.cancelImport() }) {
+                        Text(I18n.t("取消"), color = dialogText.copy(alpha = 0.6f))
+                    }
+                }
+            )
+        }
+
         // 取色失败的提示框统一放在 AppRoot（设置页也要能弹），这里不再处理
     }
 }
@@ -526,6 +569,8 @@ fun MainScreen(
 private fun TopBar(
     dark: Boolean,
     scanning: Boolean,
+    canImport: Boolean,
+    onImport: () -> Unit,
     canManage: Boolean,
     onManage: () -> Unit,
     onRefresh: () -> Unit,
@@ -549,6 +594,12 @@ private fun TopBar(
             )
         }
 
+        if (canImport) {
+            GlassIconButton(dark = dark, onClick = onImport) {
+                Icon(Icons.Default.Add, I18n.t("导入图片"), tint = if (dark) Color.White else Color(0xFF10131A))
+            }
+            Spacer(Modifier.width(10.dp))
+        }
         if (canManage) {
             GlassIconButton(dark = dark, onClick = onManage) {
                 Icon(Icons.Default.Edit, I18n.t("管理照片"), tint = if (dark) Color.White else Color(0xFF10131A))
@@ -1860,7 +1911,8 @@ private fun EmptyHint(
     dark: Boolean,
     hasFolder: Boolean,
     scanning: Boolean,
-    onPickFolder: () -> Unit
+    onPickFolder: () -> Unit,
+    onImport: () -> Unit = {}
 ) {
     val accent = LocalAccent.current
     Column(
@@ -1895,6 +1947,18 @@ private fun EmptyHint(
                 Icon(Icons.Default.Folder, null, Modifier.size(17.dp))
                 Spacer(Modifier.width(7.dp))
                 Text(I18n.t("选择文件夹"))
+            }
+            if (hasFolder) {
+                Text(
+                    I18n.t("导入图片"),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = accent.base,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onImport)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
             }
         }
     }

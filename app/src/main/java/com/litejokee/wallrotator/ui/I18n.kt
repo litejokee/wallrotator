@@ -177,6 +177,17 @@ object I18n {
         "去授权" to "Grant access",
         "选的不是原来的文件夹" to "That is not the original folder",
 
+        // ---- 导入照片 ----
+        "导入" to "Import",
+        "导入图片" to "Import images",
+        "先选一个文件夹" to "Choose a folder first",
+        "已导入 %s 张" to "Imported %s",
+        "已导入 %s 张，跳过 %s 张" to "Imported %s, skipped %s",
+        "重复的图片已跳过" to "Duplicates skipped",
+        "导入失败" to "Import failed",
+        "这个文件夹当初只授权了读取，导入需要重新选择它并允许管理文件。" to
+            "This folder was granted read-only access. Select it again and allow file management to import.",
+
         // ---- 提示消息 ----
         "轮换已开启" to "Rotation on",
         "已选择文件夹" to "Folder selected",
